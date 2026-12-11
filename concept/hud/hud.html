@@ -28,7 +28,7 @@ body{width:1512px;height:870px;overflow:hidden;background:#0c0d0a;font-family:Ge
 .burn{display:flex;gap:6px}.burn span{padding:3px 8px;border-radius:12px;background:rgba(240,138,58,.18);border:1px solid rgba(240,138,58,.6);color:var(--fire);font-size:14px}
 .wind{font-size:14px;color:var(--cold)}
 /* герой */
-.hero{left:16px;bottom:16px;width:300px;padding:12px 14px;display:grid;grid-template-columns:62px 1fr;gap:4px 12px}
+.hero{left:16px;bottom:16px;width:330px;padding:12px 14px;display:grid;grid-template-columns:62px 1fr;gap:4px 12px}
 .portrait{grid-row:span 3;width:62px;height:62px;border-radius:50%;border:2px solid var(--rust);background:#2a1d17 url(../../assets/seeker.png) center/120%}
 .hero h3{font-size:17px;color:#e07a62;font-weight:normal}
 .pips{font-size:16px;letter-spacing:2px}.pips small{font-size:12px;color:var(--muted);letter-spacing:0;margin-left:6px}
@@ -59,9 +59,31 @@ body{width:1512px;height:870px;overflow:hidden;background:#0c0d0a;font-family:Ge
 /* сноски макета */
 .note{position:absolute;font:12px/1.3 -apple-system,Helvetica,sans-serif;color:#111;background:#ffd84a;padding:3px 7px;border-radius:10px;white-space:nowrap}
 .note::before{content:attr(data-n);display:inline-block;width:16px;height:16px;border-radius:50%;background:#111;color:#ffd84a;text-align:center;margin-right:5px;font-size:11px;line-height:16px}
+
+/* v2: страх по краям экрана, указатели, миникарта, голоса, состояния, тревога */
+.fear{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 120px 30px rgba(217,166,74,.35)}
+.ptr{position:absolute;display:flex;align-items:center;gap:6px;padding:4px 9px 4px 6px;border-radius:14px;font-size:13px;background:rgba(18,16,12,.88);border:1px solid}
+.ptr .ar{font-size:16px}
+.ptr.alarm{border-color:#e0603a;color:#ff8a66;box-shadow:0 0 14px rgba(224,96,58,.55)}
+.ptr.noise{border-color:rgba(230,220,192,.5);color:var(--paper)}
+.ptr.fire{border-color:rgba(240,138,58,.8);color:var(--fire)}
+.ptr.crow{border-color:rgba(154,144,120,.6);color:var(--muted)}
+.mini{right:16px;top:86px;width:176px;height:176px;padding:8px}
+.mini canvas{width:160px;height:160px;border-radius:6px;display:block}
+.feed{top:274px!important}
+.voices{position:absolute;left:16px;bottom:236px;display:flex;flex-direction:column;gap:6px;width:330px}
+.voice{position:relative;padding:7px 11px;border-radius:10px;font-size:14px;line-height:1.3;background:rgba(18,16,12,.9)}
+.voice.sure{border:1.5px solid var(--ochre);color:#f3d9a0}
+.voice.maybe{border:1.5px dashed rgba(154,144,120,.7);color:#cfc5aa}
+.voice i{font-style:normal;font-size:11px;letter-spacing:.1em;text-transform:uppercase;opacity:.75;margin-right:6px}
+.chips{grid-column:span 2;display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.chip{font-size:12px;padding:2px 8px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.04)}
+.chip.bad{border-color:rgba(224,96,58,.7);color:#ff9a7a}.chip.good{border-color:rgba(143,176,216,.7);color:var(--cold)}
+.alarmring{position:absolute;width:110px;height:110px;border-radius:50%;border:3px solid #e0603a;box-shadow:0 0 0 8px rgba(224,96,58,.25),0 0 30px rgba(224,96,58,.6);transform:translate(-50%,-50%)}
+.toast{left:50%;top:96px;transform:translateX(-50%);padding:6px 16px;border-color:rgba(224,96,58,.8);color:#ff9a7a;font-size:16px;letter-spacing:.06em}
 </style></head><body>
 <div class="map" id="map"></div>
-<div class="dark"></div><div class="lamp"></div>
+<div class="dark"></div><div class="lamp"></div><div class="fear"></div>
 
 <!-- верх -->
 <div class="panel top">
@@ -73,6 +95,19 @@ body{width:1512px;height:870px;overflow:hidden;background:#0c0d0a;font-family:Ge
   <div class="wind">→ с запада · ясно</div>
 </div>
 
+<!-- миникарта: известное — камни, лавки, тревоги; рамка — что на экране -->
+<div class="panel mini"><canvas id="mini" width="320" height="320"></canvas></div>
+<!-- указатели к тому, что за краем экрана -->
+<div class="ptr fire" style="left:540px;top:96px;display:none"></div>
+<div class="ptr alarm" style="left:1290px;top:560px"><span class="ar">➘</span>Тревога · капкан · 9 кл.</div>
+<div class="ptr noise" style="left:640px;top:820px;display:none"></div>
+<div class="ptr crow" style="left:16px;top:420px"><span class="ar">⬅</span>Вороны · 7 кл.</div>
+<div class="panel toast">▲ ТРЕВОГА — сработал капкан на юго-востоке</div>
+<!-- голоса героя -->
+<div class="voices">
+  <div class="voice sure"><i>Выслеживание</i>След свежий — он на востоке. Уверен.</div>
+  <div class="voice maybe"><i>Нюх</i>Кажется, пахнет с запада…</div>
+</div>
 <!-- лента -->
 <div class="panel feed">
   <div class="lbl" style="opacity:1">что случилось</div>
@@ -87,7 +122,8 @@ body{width:1512px;height:870px;overflow:hidden;background:#0c0d0a;font-family:Ge
   <h3>Искатель «Ищейка»</h3>
   <div class="pips" style="color:#e0603a">●●<span style="color:#4a4438">●</span><small>дух</small></div>
   <div class="pips" style="color:var(--ochre)">●●●●<span style="color:#4a4438">●●</span><small>силы</small></div>
-  <div class="band">Круг: прятун <b>близко</b> — 3–5 клеток</div>
+  <div class="band">Страх/круг: прятун <b>близко</b> — 3–5 клеток · края экрана жёлтые</div>
+  <div class="chips"><span class="chip good">◎ масло · 2 хода</span><span class="chip">⊗ капкан ×2</span><span class="chip bad">✕ в силке · 1 ход</span></div>
 </div>
 
 <!-- действия -->
@@ -105,15 +141,15 @@ body{width:1512px;height:870px;overflow:hidden;background:#0c0d0a;font-family:Ge
 <button class="panel go">Сделать ход ⏎<small>или само через 18 с</small></button>
 
 <!-- подсказка у курсора -->
-<div class="tip" style="left:690px;top:120px"><b>Камень · горит</b><br>2 шага, дойдёте за ход.<br>Клик — потушить: 2 хода его не зажечь.</div>
-<div class="cursor" style="left:640px;top:140px"></div>
+<div class="tip" style="left:690px;top:150px"><b>Камень · горит</b><br>2 шага, дойдёте за ход.<br>Клик — потушить: 2 хода его не зажечь.</div>
+<div class="cursor" style="left:640px;top:150px"></div>
 
 <!-- сноски -->
 <div class="note" data-n="1" style="left:410px;top:72px">ход, таймер, цель и огни — одной строкой</div>
-<div class="note" data-n="2" style="left:1196px;top:60px">3 последних события</div>
-<div class="note" data-n="3" style="left:16px;top:686px">я: дух, силы, близость</div>
+<div class="note" data-n="2" style="left:1040px;top:296px">3 последних события</div><div class="note" data-n="7" style="left:1196px;top:60px">миникарта: только найденное</div>
+<div class="note" data-n="3" style="left:16px;top:636px">я: дух, силы, близость, состояния с ходами</div><div class="note" data-n="8" style="left:360px;top:600px">голоса: уверенный — сплошная рамка, догадка — пунктир</div><div class="note" data-n="9" style="left:1150px;top:530px">указатели к тому, что за краем</div><div class="note" data-n="10" style="left:990px;top:104px">тревога: плашка + кольцо на карте + указатель</div><div class="note" data-n="11" style="left:860px;top:440px">страх: края экрана — синий/жёлтый/красный</div>
 <div class="note" data-n="4" style="left:456px;top:660px">одна подсказка «что дальше» + 5 действий, нужное подсвечено</div>
-<div class="note" data-n="5" style="left:690px;top:222px">у курсора: цена шага и что сделает клик</div>
+<div class="note" data-n="5" style="left:690px;top:252px">у курсора: цена шага и что сделает клик</div>
 <div class="note" data-n="6" style="left:1330px;top:672px">подтвердить</div>
 
 <script>
@@ -127,5 +163,20 @@ for(let y=sy-2;y<=sy+2;y++)for(let x=sx-2;x<=sx+2;x++){const d=Math.abs(x-sx)+Ma
   const r=document.createElement('div');r.className='reach'+(d>1?' far':'')+(x===6&&y===1?' target':'');r.style.cssText+=`left:${x*C+4}px;top:${y*C+4}px;width:${C-8}px;height:${C-8}px`;map.appendChild(r);}
 put('spr',6,4,'footprint','width:60px;height:60px;opacity:.75');put('spr',6,5,'footprint','width:60px;height:60px;opacity:.45');
 put('spr',sx,sy,'seeker');
+
+// кольцо тревоги на карте (в кадре для показа)
+const ar=document.createElement('div');ar.className='alarmring';ar.style.left='1240px';ar.style.top='640px';document.body.appendChild(ar);
+// миникарта
+const cv=document.getElementById('mini'),g=cv.getContext('2d'),K=20;
+const MAP=["..TT...:..~~.TTT",".####..:..~~.TTT",".####d.:..~~..TT",".####..:..ff..TT","...:::::..~~....","h..:TT..~~~.h...","...:TT..~~..TT..","::::::::bb::TT::","TT...h..~~...###","TT......~~..d###","..rr...~~....###","..rrr..~~.h.:TT.",".rrr..~~....:TT.","TT..h.~~..T.:...","TT....ff..T.:.TT","......~~....:.TT"];
+const CL={'.':'#3c4a33',':':'#6b5a3c','b':'#6b5a3c','T':'#1f3328','#':'#5a3e2a','d':'#5a3e2a','~':'#25383e','f':'#3b5258','r':'#4a4a2c','h':'#8a7a4a'};
+const seen=(x,y)=>Math.abs(x-6)+Math.abs(y-3)<=7||(y>=6&&y<=8);   // разведанное
+for(let y=0;y<16;y++)for(let x=0;x<16;x++){g.fillStyle=seen(x,y)?CL[MAP[y][x]]:'#141410';g.fillRect(x*K,y*K,K,K);}
+g.strokeStyle='rgba(230,220,192,.8)';g.lineWidth=3;g.strokeRect(0,0,16*K,9.2*K);       // кадр экрана
+const dot=(x,y,c,r=7)=>{g.fillStyle=c;g.beginPath();g.arc(x*K+K/2,y*K+K/2,r,0,7);g.fill();};
+dot(6,1,'#f08a3a',9);dot(0,4,'#f2ead6',8);dot(12,2,'#8a8270');           // найденные камни: горит, освящён, тихий
+g.fillStyle='#ad66a0';g.fillRect(12*K+4,10*K+4,12,12);                    // найденная лавка
+dot(13,11,'#e0603a',9);g.strokeStyle='#e0603a';g.lineWidth=2;g.beginPath();g.arc(13*K+K/2,11*K+K/2,16,0,7);g.stroke();  // тревога
+dot(6,3,'#b2553f',8);g.fillStyle='#fff';g.beginPath();g.arc(6*K+K/2,3*K+K/2,3,0,7);g.fill();                          // я
 </script>
 </body></html>
