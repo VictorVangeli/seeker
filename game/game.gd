@@ -27,7 +27,7 @@ const MAP := [   # избы 4×3 и кроны деревьев крупнее �
 	".T..TT..h...",
 	"..h.TT......",
 ]
-const TASKS := [Vector2i(11, 6), Vector2i(4, 0), Vector2i(7, 11), Vector2i(0, 7), Vector2i(9, 4)]
+const TASKS := [Vector2i(11, 6), Vector2i(4, 0), Vector2i(7, 11), Vector2i(0, 7), Vector2i(3, 5)]   # камни; (3,5) — под прикрытием стога
 const CELL_OF := {"#": Grid.Cell.WALL, "~": Grid.Cell.WALL, "T": Grid.Cell.COVER, "r": Grid.Cell.RISKY, "h": Grid.Cell.HIDE}
 const SHOPS := {Vector2i(3, 8): Match.Role.HIDER, Vector2i(2, 9): Match.Role.SEEKER}
 const SPAWN := {"S": Vector2i(6, 6), "H1": Vector2i(0, 0), "H2": Vector2i(10, 1), "H3": Vector2i(1, 10)}

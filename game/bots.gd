@@ -80,6 +80,11 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 		if score > best_score:
 			best_score = score
 			best = c
+	# у камня и угрозы рядом нет — вести обряд (весь ход стоя на месте)
+	if open_tasks.has(me.pos) and not danger and m.tasks.any(func(t): return t.pos == me.pos and (t.by == "" or t.by == id)):
+		order.move = me.pos
+		order.ritual = true
+		return order
 	order.move = best
 	if sprint and m.grid.path(me.pos, best, m.speed(me)).is_empty():
 		order.sprint = true

@@ -25,7 +25,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -277,27 +277,29 @@ func t_tasks() -> void:
 	var m := new_match()
 	var cells := [Vector2i(10, 9), Vector2i(9, 10), Vector2i(11, 9), Vector2i(11, 10)]
 	m.set_tasks(cells)
-	ok(m.view_for("S").tasks.size() == 4, "задачи известны и искателю")
+	ok(m.view_for("S").tasks.size() == 4, "камни известны и искателю")
 	m.players.S.pos = Vector2i(8, 6)
+	ok(m.submit("H", {move = Vector2i(10, 9), ritual = true}) != "", "обряд нельзя начать на ходу")
 	m.submit("H", {move = Vector2i(10, 9)})
-	ok(m.tasks_done == 0 and m.tasks[0].work == 1, "задача делается не за ход")
-	ok(m.view_for("S").noises.size() == 1, "работа над задачей шумит — искатель знает примерное место")
+	ok(m.tasks[0].work == 0, "просто встать на камень — не обряд")
 	m.submit("S", {})
-	m.submit("H", {move = Vector2i(10, 10)})
-	ok(m.tasks[0].work == 0, "ушёл с задачи — работа сброшена")
-	m.submit("S", {})
-	m.submit("H", {move = Vector2i(10, 9)})
+	ok(m.submit("H", {ritual = true}) == "", "стоя у камня, начать обряд")
+	ok(m.tasks_done == 0 and m.tasks[0].work == 1, "обряд не за один ход")
+	ok(m.view_for("S").noises.size() == 1, "обряд шумит — искатель знает примерное место")
 	m.submit("S", {})
 	m.submit("H", {})
-	ok(m.tasks_done == 1 and m.players.H.coins == 2 and m.players.H.points >= 3, "%d хода подряд — задача сделана, монеты и очки" % Match.TASK_WORK)
-	for c in cells.slice(1):
+	ok(m.tasks[0].work == 0, "бросил обряд — работа сброшена")
+	for i in Match.TASK_WORK:
 		m.submit("S", {})
+		m.submit("H", {ritual = true})
+	ok(m.tasks_done == 1 and m.players.H.coins == 2 and m.players.H.points >= 3, "%d хода обряда — камень, монеты и очки" % Match.TASK_WORK)
+	for c in cells.slice(1):
 		m.players.H.pos = c
 		for i in Match.TASK_WORK:
 			if m.phase == Match.Phase.SEEKERS:
 				m.submit("S", {})
-			m.submit("H", {})
-	ok(m.phase == Match.Phase.OVER and m.winner == Match.Role.HIDER, "%d задачи — победа прятунов" % Match.TASKS_TO_WIN)
+			m.submit("H", {ritual = true})
+	ok(m.phase == Match.Phase.OVER and m.winner == Match.Role.HIDER, "%d камня — победа прятунов" % Match.TASKS_TO_WIN)
 	var cv := new_match()
 	cv.grid.set_cell(Vector2i(10, 9), Grid.Cell.COVER)
 	cv.submit("H", {move = Vector2i(10, 8)})
@@ -370,25 +372,30 @@ func t_voices() -> void:
 	var lies := 0
 	var sure_n := 0
 	var total := 0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
 	for sd in 400:
 		var m := new_match(sd)
-		m.players.H.pos = Vector2i(randi_range(0, 11), randi_range(6, 11))
+		m.players.S.pos = Vector2i(5, 8)
+		m.players.H.pos = Vector2i(rng.randi_range(6, 11), rng.randi_range(6, 11))
 		for t in 6:
-			if m.phase == Match.Phase.OVER:
+			if m.phase != Match.Phase.HIDERS:
 				break
+			var to: Vector2i = m.grid.reach(m.players.H.pos, 2).keys()[rng.randi() % m.grid.reach(m.players.H.pos, 2).size()]
+			m.submit("H", {move = to})
 			for x in m.voices_for("S"):
 				if x.skill != "Выслеживание":
 					continue
 				total += 1
-				var truth: String = Match.DIRS[Match.direction(m.players.S.pos, m.players.H.pos)]
+				var truth: String = Match.DIRS[Match.direction(x.src, m.players.H.pos)]
 				if x.sure:
 					sure_n += 1
 					if not x.text.contains(truth):
 						lies += 1
-			pass_turn(m)
-	ok(total > 1000, "голосов достаточно для проверки: %d" % total)
+			m.submit("S", {})
+	ok(total > 300, "голосов по следу достаточно для проверки: %d" % total)
 	ok(lies == 0, "уверенный голос никогда не лжёт (ложь: %d)" % lies)
-	ok(sure_n > total / 5 and sure_n < total, "уверенность бывает, но не всегда: %d из %d" % [sure_n, total])
+	ok(sure_n > total / 10 and sure_n < total, "уверенность бывает, но не всегда: %d из %d" % [sure_n, total])
 	var m := new_match()
 	ok(m.voices_for("S") == m.voices_for("S"), "голоса детерминированы в пределах хода")
 	m.players.S.pos = Vector2i(9, 10)
@@ -428,7 +435,10 @@ func t_betray() -> void:
 	for c in fc:
 		f.players.H.pos = c
 		for i in Match.TASK_WORK:
-			pass_turn(f)
+			f.submit("H", {ritual = true})
+			f.submit("H2", {})
+			if f.phase == Match.Phase.SEEKERS:
+				f.submit("S", {})
 	ok(f.phase == Match.Phase.OVER and f.winner == Match.Role.HIDER and f.winner_id != "", "в ffa есть личный победитель: %s" % f.winner_id)
 
 
@@ -477,7 +487,8 @@ func t_hiding() -> void:
 	t.set_tasks([Vector2i(10, 9)])
 	t.grid.set_cell(Vector2i(10, 9), Grid.Cell.HIDE)
 	t.submit("H", {move = Vector2i(10, 9), hide = true})
-	ok(t.tasks_done == 0, "спрятавшись, задачу не делают")
+	t.submit("S", {})
+	ok(t.submit("H", {ritual = true, hide = true}) != "" and t.tasks_done == 0, "спрятавшись, обряд не ведут")
 
 
 func t_hunt() -> void:
@@ -604,3 +615,41 @@ func t_proximity() -> void:
 	m.zone_center = Vector2i(6, 6)
 	m.turn = 10
 	ok(m.in_zone(Vector2i(6, 10)) and not m.in_zone(Vector2i(10, 10)), "зона — круг, а не квадрат (угол квадрата вне зоны)")
+
+
+func t_review() -> void:
+	var m := new_match()
+	m.turn = 7
+	ok(m.zone_radius() == 5 and m.zone_radius(4) == 5, "зона 6 → 5 → 5")
+	# одна потеря духа за ход
+	var d := new_match(8)
+	d.add_player("H2", Match.Role.HIDER, Vector2i(5, 7))
+	d.players.S.pos = Vector2i(6, 8)
+	d.players.S.snared = 2
+	d.players.H.pos = Vector2i(7, 8)
+	for id in ["H", "H2"]:
+		d.players[id].strength = 60
+	d.submit("H", {attack = true, on_found = "fight"})
+	d.submit("H2", {move = Vector2i(6, 7), attack = true, on_found = "fight"})
+	ok(d.encounters.size() == 2 and d.players.S.spirit == Match.SPIRIT - 1, "два нападения за ход — минус один дух")
+	# выслеживание только по видимому следу
+	var t := new_match()
+	ok(not t.voices_for("S").any(func(x): return x.skill == "Выслеживание"), "без следа выслеживание молчит")
+	t.players.S.pos = Vector2i(7, 7)
+	t.submit("H", {move = Vector2i(10, 8)})
+	var vs: Array = t.voices_for("S").filter(func(x): return x.skill == "Выслеживание")
+	ok(vs.size() == 1 and vs[0].text.contains("свежий"), "след виден — голос называет возраст: %s" % str(vs))
+	ok(vs.all(func(x): return not x.sure or x.text.contains(Match.DIRS[Match.direction(x.src, t.players.H.pos)])), "уверенный голос не лжёт")
+	# пустой обыск отмечается
+	t.submit("S", {search = Vector2i(7, 8)})
+	ok(t.view_for("S").searched == [{pos = Vector2i(7, 8), turn = 1}], "пустой обыск оставляет отметку с ходом")
+	# флаги систем
+	var f := new_match()
+	f.set_flags({shop = false, perks = false, weather = false})
+	f.set_shop(Vector2i(10, 10), Match.Role.HIDER)
+	f.players.H.coins = 9
+	ok(f.submit("H", {buy = "herb"}) == "лавки закрыты" and f.view_for("H").shops.is_empty(), "лавка выключается")
+	f.submit("H", {})
+	for i in Match.ROUND_LEN:
+		pass_turn(f)
+	ok(f.players.H.perk_choices.is_empty() and f.weather == "ясно", "перки и погода выключаются")
