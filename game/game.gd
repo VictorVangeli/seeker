@@ -112,8 +112,6 @@ var board: Node2D                 # поле целиком: масштабир�
 var lamp: ColorRect
 var paint: ColorRect
 var light: ColorRect
-var panel_bg: ColorRect
-var scroll: ScrollContainer
 var modal_scroll: ScrollContainer
 var side := float(MAPW)          # сторона поля на экране
 var top: Node2D
@@ -126,6 +124,14 @@ var modal_choices: HFlowContainer
 var modal_ok: Button
 var tip: PanelContainer
 var tip_text: Label
+var hud: Control                  # слой HUD поверх карты
+var fear: ColorRect               # края экрана цветом близости
+var toast: PanelContainer
+var cam := Vector2.ZERO           # центр камеры в координатах карты
+var seen := {}                    # разведанные клетки — для миникарты
+var peek := false                 # камера смотрит в точку с миникарты
+var peek_until := 0
+const ACT_ICON := {move = "→", ritual = "◆", dig = "✚", hide = "◐", snare = "∞", decoy = "✱", attack = "⚔", douse = "✕", search = "⌕", trap = "⊗"}
 
 
 func _ready() -> void:
@@ -190,10 +196,6 @@ func _load_assets() -> void:
 
 
 func _build_layers() -> void:
-	panel_bg = ColorRect.new()
-	panel_bg.color = COL.ink
-	panel_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(panel_bg)
 	board = Node2D.new()
 	board.draw.connect(_draw_board)
 	add_child(board)
@@ -351,92 +353,154 @@ func _build_ui() -> void:
 	theme.set_color("font_color", "TooltipLabel", COL.paper)
 	theme.set_color("default_color", "RichTextLabel", COL.paper)
 
-	scroll = ScrollContainer.new()
-	scroll.theme = theme
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	add_child(scroll)
-	var root := MarginContainer.new()
-	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for m_side in ["left", "right", "top", "bottom"]:
-		root.add_theme_constant_override("margin_" + m_side, 18 if m_side != "top" else 14)
-	scroll.add_child(root)
-	var col := VBoxContainer.new()
-	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	col.add_theme_constant_override("separation", 8)
-	root.add_child(col)
-	for key in ["head", "phase", "dash", "hint"]:
+	fear = ColorRect.new()
+	fear.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var fs := Shader.new()
+	fs.code = """shader_type canvas_item;
+uniform vec4 col = vec4(0.56, 0.69, 0.85, 1.0);
+uniform float k = 0.3;
+uniform float aspect = 1.6;
+void fragment() {
+	vec2 d = min(UV, 1.0 - UV);
+	float e = min(d.x * aspect, d.y);
+	COLOR = vec4(col.rgb, k * smoothstep(0.2, 0.0, e));
+}"""
+	fear.material = ShaderMaterial.new()
+	fear.material.shader = fs
+	add_child(fear)
+
+	hud = Control.new()
+	hud.theme = theme
+	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.draw.connect(_draw_pointers)
+	add_child(hud)
+	var panel := func(bg := Color(0.086, 0.078, 0.059, 0.88), line := Color(COL.muted, 0.3), pad := 10) -> PanelContainer:
+		var pc := PanelContainer.new()
+		var st := _box(bg, line, pad)
+		st.set_corner_radius_all(10)
+		pc.add_theme_stylebox_override("panel", st)
+		pc.mouse_filter = Control.MOUSE_FILTER_STOP
+		hud.add_child(pc)
+		return pc
+	var rich := func(parent: Control, w := 0.0) -> RichTextLabel:
 		var r := RichTextLabel.new()
 		r.bbcode_enabled = true
 		r.fit_content = true
 		r.scroll_active = false
+		r.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if w > 0 else TextServer.AUTOWRAP_OFF
+		r.custom_minimum_size.x = w
 		r.mouse_filter = Control.MOUSE_FILTER_PASS
-		col.add_child(r)
-		ui[key] = r
-	ui.hint.add_theme_stylebox_override("normal", _box(Color("#221e17"), Color(COL.ochre, 0.35), 8))
-	ui.dash.add_theme_stylebox_override("normal", _box(Color("#1b1915"), Color(COL.muted, 0.25), 10))
-	ui.phase.add_theme_stylebox_override("normal", _box(Color("#16140f"), Color(COL.muted, 0.2), 6))
+		parent.add_child(r)
+		return r
+	# верх: ход, таймер, цель, огни, ветер
+	ui.top = panel.call()
+	var tv := VBoxContainer.new()
+	tv.add_theme_constant_override("separation", 6)
+	ui.top.add_child(tv)
+	ui.phase = rich.call(tv)
+	ui.tbar = ProgressBar.new()
+	ui.tbar.show_percentage = false
+	ui.tbar.custom_minimum_size.y = 4
+	ui.tbar.add_theme_stylebox_override("background", _box(Color(1, 1, 1, 0.08), Color(0, 0, 0, 0), 0))
+	ui.tbar.add_theme_stylebox_override("fill", _box(COL.ochre, Color(0, 0, 0, 0), 0))
+	tv.add_child(ui.tbar)
+	# слева сверху: правила и новая партия
+	ui.sys = HBoxContainer.new()
+	ui.sys.add_theme_constant_override("separation", 6)
+	hud.add_child(ui.sys)
+	ui.rules = _button(ui.sys, "?  H", func(): _show_rules(), "Правила вашей роли (H).")
+	ui.again = _button(ui.sys, "↻  R", func(): new_match(int(Time.get_unix_time_from_system())), "Новая партия и случайная роль (R).")
+	# справа сверху: миникарта и лента
+	ui.right = VBoxContainer.new()
+	ui.right.add_theme_constant_override("separation", 8)
+	hud.add_child(ui.right)
+	var mp: PanelContainer = panel.call()
+	hud.remove_child(mp)
+	ui.right.add_child(mp)
+	ui.mini = Control.new()
+	ui.mini.custom_minimum_size = Vector2(150, 150)
+	ui.mini.draw.connect(_draw_mini)
+	ui.mini.gui_input.connect(_mini_input)
+	ui.mini.tooltip_text = "Миникарта: только разведанное. Рамка — что на экране. Клик — посмотреть туда."
+	mp.add_child(ui.mini)
+	var lp: PanelContainer = panel.call()
+	hud.remove_child(lp)
+	ui.right.add_child(lp)
+	ui.log = rich.call(lp, 270.0)
+	# слева снизу: голоса над карточкой героя
+	ui.left = VBoxContainer.new()
+	ui.left.add_theme_constant_override("separation", 6)
+	hud.add_child(ui.left)
+	ui.voices = VBoxContainer.new()
+	ui.voices.add_theme_constant_override("separation", 6)
+	ui.left.add_child(ui.voices)
+	var hp: PanelContainer = panel.call()
+	hud.remove_child(hp)
+	ui.left.add_child(hp)
+	var hv := VBoxContainer.new()
+	hv.add_theme_constant_override("separation", 4)
+	hp.add_child(hv)
+	ui.head = rich.call(hv, 250.0)
+	ui.dash = rich.call(hv, 250.0)
+	# низ по центру: выбор (перки, лавка), подсказка, действия
+	ui.mid = VBoxContainer.new()
+	ui.mid.add_theme_constant_override("separation", 8)
+	hud.add_child(ui.mid)
 	ui.choices = HFlowContainer.new()
 	ui.choices.add_theme_constant_override("h_separation", 6)
-	ui.choices.add_theme_constant_override("v_separation", 6)
-	col.add_child(ui.choices)
-	ui.tbar = ProgressBar.new()               # таймер фазы
-	ui.tbar.show_percentage = false
-	ui.tbar.custom_minimum_size.y = 6
-	ui.tbar.add_theme_stylebox_override("background", _box(Color("#2a2620"), Color(0, 0, 0, 0), 0))
-	ui.tbar.add_theme_stylebox_override("fill", _box(COL.ochre, Color(0, 0, 0, 0), 0))
-	col.add_child(ui.tbar)
-	col.move_child(ui.tbar, ui.phase.get_index() + 1)
-	var act_box := PanelContainer.new()
-	act_box.add_theme_stylebox_override("panel", _box(Color("#1f1b14"), Color(COL.ochre, 0.55), 10))
-	col.add_child(act_box)
-	col.move_child(act_box, ui.hint.get_index() + 1)
-	var av := VBoxContainer.new()
-	av.add_theme_constant_override("separation", 8)
-	act_box.add_child(av)
-	ui.act_title = RichTextLabel.new()
-	ui.act_title.bbcode_enabled = true
-	ui.act_title.fit_content = true
-	ui.act_title.scroll_active = false
-	av.add_child(ui.act_title)
+	ui.choices.alignment = FlowContainer.ALIGNMENT_CENTER
+	ui.mid.add_child(ui.choices)
+	ui.bar = panel.call()
+	hud.remove_child(ui.bar)
+	ui.mid.add_child(ui.bar)
+	var bv := VBoxContainer.new()
+	bv.add_theme_constant_override("separation", 8)
+	ui.bar.add_child(bv)
+	ui.hint = rich.call(bv, 520.0)
 	var acts := HFlowContainer.new()
 	acts.add_theme_constant_override("h_separation", 6)
 	acts.add_theme_constant_override("v_separation", 6)
-	av.add_child(acts)
+	acts.alignment = FlowContainer.ALIGNMENT_CENTER
+	bv.add_child(acts)
 	ui.acts = {}
 	for k in ACTS:
 		var kk: String = k
-		ui.acts[k] = _button(acts, "", func(): _select(kk), "")
-		ui.acts[k].toggle_mode = true
-	ui.act_info = RichTextLabel.new()
-	ui.act_info.bbcode_enabled = true
-	ui.act_info.fit_content = true
-	ui.act_info.scroll_active = false
-	av.add_child(ui.act_info)
-	var mods := HFlowContainer.new()
-	mods.add_theme_constant_override("h_separation", 6)
-	av.add_child(mods)
-	ui.sprint = _button(mods, "Рывок (Q)", func(): _toggle("sprint"), "Ещё +%d клетка за ход ценой %d выносливости. Стоять — +2 выносливости, идти — +1. Кроны и бурелом стоят 2 шага, брод — 3." % [Match.SPRINT, Match.SPRINT_COST])
-	ui.use = _button(mods, "Предмет (U)", func(): _cycle_use(m.players[viewer]); _redraw(), "")
-	ui.betray = _button(mods, "Выдать (X)", func(): _cycle_betray(m.players[viewer]); _redraw(), "Только в режиме «каждый за себя»: искатель увидит, где стоит выбранный товарищ, а вы получите 2 очка.")
-	ui.go = _button(av, "Сделать ход ⏎", _confirm, "Отдать приказ. Все игроки отдают приказы тайно и одновременно; когда приказы есть у всех — ход разыгрывается разом.")
+		var b := _button(acts, "", func(): _select(kk), "")
+		b.toggle_mode = true
+		b.custom_minimum_size = Vector2(74, 54)
+		b.add_theme_font_size_override("font_size", 12)
+		b.add_theme_stylebox_override("pressed", _box(Color("#5a4520"), COL.ochre, 6))
+		ui.acts[k] = b
+	# справа снизу: рывок, предмет, ход
+	ui.go_box = VBoxContainer.new()
+	ui.go_box.add_theme_constant_override("separation", 6)
+	hud.add_child(ui.go_box)
+	ui.sprint = _button(ui.go_box, "Рывок (Q)", func(): _toggle("sprint"), "Ещё +%d клетка за ход ценой %d выносливости. Стоять — +2 выносливости, идти — +1. Кроны и бурелом стоят 2 шага, брод — 3." % [Match.SPRINT, Match.SPRINT_COST])
+	ui.use = _button(ui.go_box, "Предмет (U)", func(): _cycle_use(m.players[viewer]); _redraw(), "")
+	ui.betray = _button(ui.go_box, "Выдать (X)", func(): _cycle_betray(m.players[viewer]); _redraw(), "Только в режиме «каждый за себя»: искатель увидит, где стоит выбранный товарищ, а вы получите 2 очка.")
+	ui.go = _button(ui.go_box, "Сделать ход ⏎", _confirm, "Отдать приказ. Все игроки отдают приказы тайно и одновременно; когда приказы есть у всех — ход разыгрывается разом.")
+	ui.go.custom_minimum_size = Vector2(176, 70)
 	ui.go.add_theme_color_override("font_color", COL.ink)
 	ui.go.add_theme_color_override("font_hover_color", COL.ink)
-	ui.go.add_theme_stylebox_override("normal", _box(COL.ochre, COL.ochre, 8))
-	ui.go.add_theme_stylebox_override("hover", _box(Color("#e8b860"), COL.ochre, 8))
-	ui.go.add_theme_font_size_override("font_size", 17)
-	var misc := HFlowContainer.new()
-	misc.add_theme_constant_override("h_separation", 6)
-	col.add_child(misc)
-	ui.rules = _button(misc, "Правила (H)", func(): _show_rules(), "Как играть за вашу роль.")
-	ui.again = _button(misc, "Новая партия (R)", func(): new_match(int(Time.get_unix_time_from_system())), "Новая партия и случайная роль.")
-	for key in ["log", "voices"]:
-		var r := RichTextLabel.new()
-		r.bbcode_enabled = true
-		r.fit_content = true
-		r.scroll_active = false
-		col.add_child(r)
-		ui[key] = r
-	ui.log.add_theme_stylebox_override("normal", _box(Color("#1b1915"), Color(COL.muted, 0.25), 10))
+	ui.go.add_theme_color_override("font_disabled_color", Color(COL.ink, 0.6))
+	var gs := _box(COL.ochre, COL.ochre, 8)
+	gs.set_corner_radius_all(10)
+	ui.go.add_theme_stylebox_override("normal", gs)
+	var gh := _box(Color("#e8b860"), COL.ochre, 8)
+	gh.set_corner_radius_all(10)
+	ui.go.add_theme_stylebox_override("hover", gh)
+	var gd := _box(Color(COL.ochre, 0.35), Color(0, 0, 0, 0), 8)
+	gd.set_corner_radius_all(10)
+	ui.go.add_theme_stylebox_override("disabled", gd)
+	ui.go.add_theme_font_size_override("font_size", 16)
+	# плашка тревоги
+	toast = panel.call(Color(0.09, 0.06, 0.05, 0.92), Color("#e0603a"), 8)
+	var tl := Label.new()
+	tl.add_theme_color_override("font_color", Color("#ff9a7a"))
+	tl.add_theme_font_size_override("font_size", 16)
+	toast.add_child(tl)
+	toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast.modulate.a = 0.0
 
 	tip = PanelContainer.new()
 	tip.add_theme_stylebox_override("panel", _box(Color(0.08, 0.075, 0.06, 0.92), Color(COL.ochre, 0.5), 8))
@@ -492,10 +556,8 @@ func _build_ui() -> void:
 	_layout()
 
 
-## Адаптивная раскладка: широкий экран — поле слева, панель справа; узкий/высокий — панель под полем.
-## Поле всегда целиком на экране, панель прокручивается.
+## Карта на весь экран, камера следует за героем; HUD — панелями по углам.
 func _layout() -> void:
-	# базовый размер холста под ориентацию: текст не мельчает на высоких экранах
 	var win := Vector2(get_window().size)
 	var bw := clampf(win.x, 420.0, 720.0)
 	var base := Vector2i(1152, 648) if win.x >= win.y * 1.2 else Vector2i(int(bw), int(bw * win.y / win.x))
@@ -503,28 +565,65 @@ func _layout() -> void:
 		get_window().content_scale_size = base
 		return                              # придёт новый size_changed
 	var vs := get_viewport_rect().size
-	var panel_rect: Rect2
-	if vs.x >= vs.y * 1.2:
-		side = minf(vs.y, vs.x - clampf(vs.x * 0.34, 340.0, 560.0))
-		board.position = Vector2(0, (vs.y - side) / 2)
-		panel_rect = Rect2(side, 0, vs.x - side, vs.y)
-	else:
-		side = minf(vs.x, vs.y * 0.58)
-		board.position = Vector2((vs.x - side) / 2, 0)
-		panel_rect = Rect2(0, side, vs.x, vs.y - side)
-	board.scale = Vector2.ONE * side / MAPW
-	panel_bg.position = panel_rect.position
-	panel_bg.size = panel_rect.size
-	scroll.get_child(0).custom_minimum_size.x = panel_rect.size.x - 15   # сначала сузить содержимое, иначе оно держит старую ширину
-	scroll.position = panel_rect.position + Vector2(3, 0)
-	flash_rect.position = board.position
-	flash_rect.size = Vector2(side, side)
-	banner.position = board.position + Vector2(0, side * 0.42)
-	banner.size = Vector2(side, 50)
-	scroll.size = panel_rect.size - Vector2(3, 0)
+	side = minf(vs.x, vs.y)
+	board.scale = Vector2.ONE * maxf(vs.x, vs.y) / MAPW
+	hud.size = vs
+	fear.size = vs
+	fear.material.set_shader_parameter("aspect", vs.x / vs.y)
+	flash_rect.position = Vector2.ZERO
+	flash_rect.size = vs
+	banner.position = Vector2(0, vs.y * 0.36)
+	banner.size = Vector2(vs.x, 50)
+	_camera(true)
+	_place_hud()
 	_fit_modal()
 	if m:
 		_redraw()
+
+
+## Камера: центр — фишка героя (или точка с миникарты), карта не уходит за край экрана.
+func _camera(snap := false) -> void:
+	var vs := get_viewport_rect().size
+	var sc := board.scale.x
+	var want := (vs / 2 - cam * sc).clamp(vs - Vector2(MAPW, MAPW) * sc, Vector2.ZERO)
+	board.position = want if snap else board.position.lerp(want, 0.18)
+
+
+func _place_hud() -> void:
+	var vs := get_viewport_rect().size
+	var mg := 12.0
+	var narrow := vs.x < 700.0
+	ui.go.custom_minimum_size.x = 140.0 if narrow else 176.0
+	for b in [ui.sprint, ui.use, ui.betray]:
+		b.custom_minimum_size.x = ui.go.custom_minimum_size.x
+	var hero_w := clampf(vs.x - 140.0 - mg * 3 - 24.0, 160.0, 250.0) if narrow else 250.0
+	for r in [ui.head, ui.dash]:
+		r.custom_minimum_size.x = hero_w
+	ui.phase.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if narrow else TextServer.AUTOWRAP_OFF
+	ui.phase.custom_minimum_size.x = vs.x - mg * 2 - 24 if narrow else 0.0
+	ui.log.get_parent().visible = not narrow
+	ui.mini.custom_minimum_size = Vector2(110, 110) if narrow else Vector2(150, 150)
+	var avail: float = vs.x - mg * 2 if narrow else vs.x - hero_w - 176.0 - mg * 4
+	ui.hint.custom_minimum_size.x = clampf(avail - 24.0, 240.0, 560.0)
+	for k in ["top", "sys", "right", "left", "mid", "go_box"]:
+		ui[k].reset_size()
+	ui.top.position = Vector2((vs.x - ui.top.size.x) / 2, mg)
+	var below_top: float = ui.top.position.y + ui.top.size.y + 8
+	ui.sys.position = Vector2(mg, below_top if narrow else mg)
+	ui.right.position = Vector2(vs.x - ui.right.size.x - mg, below_top if narrow else mg)
+	if narrow:          # телефон: действия внизу во всю ширину, над ними герой и кнопка хода
+		ui.mid.position = Vector2((vs.x - ui.mid.size.x) / 2, vs.y - ui.mid.size.y - mg)
+		var above: float = ui.mid.position.y - 8
+		ui.go_box.position = Vector2(vs.x - ui.go_box.size.x - mg, above - ui.go_box.size.y)
+		ui.left.position = Vector2(mg, above - ui.left.size.y)
+	else:
+		ui.left.position = Vector2(mg, vs.y - ui.left.size.y - mg)
+		ui.go_box.position = vs - ui.go_box.size - Vector2(mg, mg)
+		var mid_x: float = (vs.x - ui.mid.size.x) / 2
+		mid_x = clampf(mid_x, ui.left.size.x + mg * 2, maxf(ui.left.size.x + mg * 2, vs.x - ui.go_box.size.x - ui.mid.size.x - mg * 2))
+		ui.mid.position = Vector2(mid_x, vs.y - ui.mid.size.y - mg)
+	toast.reset_size()
+	toast.position = Vector2((vs.x - toast.size.x) / 2, below_top)
 
 
 func _fit_modal() -> void:
@@ -533,7 +632,8 @@ func _fit_modal() -> void:
 	modal_scroll.custom_minimum_size = Vector2(w - 44, minf(side - 130, modal_text.get_content_height() + 4))
 	modal.reset_size()
 	modal.size.x = w
-	modal.position = board.position + Vector2((side - w) / 2, maxf(16, (side - modal.size.y) / 2))
+	var vs := get_viewport_rect().size
+	modal.position = Vector2((vs.x - w) / 2, maxf(16, (vs.y - modal.size.y) / 2))
 
 
 func _button(parent: Control, text: String, cb: Callable, tooltip: String) -> Button:
@@ -600,6 +700,8 @@ func new_match(seed_value: int, forced := "") -> void:
 	last_pos = {}
 	disp = {}
 	anim = {}
+	seen = {}
+	peek = false
 	crow_t = {}
 	zone_disp = -1.0
 	flash_seen = 0
@@ -673,6 +775,17 @@ func _collect(before: int) -> void:
 		var f := _humanize(e)
 		if not f.is_empty():
 			_feed(f.text, f.icon, f.col)
+			if f.icon == "▲" or f.col == COL.rust:
+				_toast(f.text)
+
+
+func _toast(text: String) -> void:
+	(toast.get_child(0) as Label).text = "▲  " + text
+	_place_hud()
+	var tw := create_tween()
+	tw.tween_property(toast, "modulate:a", 1.0, 0.2)
+	tw.tween_interval(3.0)
+	tw.tween_property(toast, "modulate:a", 0.0, 0.6)
 
 
 func _feed(text: String, icon: String, col: Color) -> void:
@@ -988,6 +1101,12 @@ func _redraw() -> void:
 		elif not anim.has(p.id):
 			disp[p.id] = _center(p.pos)
 		last_pos[p.id] = p.pos
+	var me: Dictionary = m.players[viewer]
+	var sight: int = (m.lamp_radius(me) if me.role == Match.Role.SEEKER else m.sense_radius(me)) + 2
+	for y in range(me.pos.y - sight, me.pos.y + sight + 1):
+		for x in range(me.pos.x - sight, me.pos.x + sight + 1):
+			if Grid.dist(Vector2i(x, y), me.pos) <= sight:
+				seen[Vector2i(x, y)] = true
 	board.queue_redraw()
 	top.queue_redraw()
 	_update_light()
@@ -1056,60 +1175,53 @@ func _update_ui() -> void:
 	var kit: Dictionary = Content.ROLES.get(me.role_id, {name = "", text = ""})
 	var seeker: bool = me.role == Match.Role.SEEKER
 	var my_turn: bool = _pending().has(viewer)
-	var head := "[font_size=21][color=%s]%s «%s»[/color][/font_size]\n" % [("#c0503c" if seeker else ("#a6e0d8" if me.caught else "#8fb0d8")), "Искатель" if seeker else ("Душа " + viewer if me.caught else "Прятун " + viewer), kit.name]
-	head += "[color=#9a9078]Цель: %s[/color]" % ("тушите огни, не дайте освятить %d камня" % v.tasks_to_win if seeker else ("помогать своим знаками" if me.caught else "найти свечи и освятить %d камня" % v.tasks_to_win))
-	ui.head.text = head
-
-	# --- дашборд: партия ---
-	var d := "[font_size=12][color=#9a9078]ХОД[/color][/font_size] [b]%d[/b][color=#6a6252]/%d[/color]   " % [v.turn, Match.MAX_TURNS]
-	var stones := ""
-	for t in v.tasks:
-		stones += "[color=%s]%s[/color]" % ["#f2ead6" if t.holy else ("#f08a3a" if t.done else ("#5a5248" if t.sealed > 0 else "#8a8270")), "✦" if t.holy else ("▲%d" % t.burn if t.done else ("✕" if t.sealed > 0 else "◇"))]
-	d += "[font_size=12][color=#9a9078]ОСВЯЩЕНО[/color][/font_size] %s [b]%d[/b][color=#6a6252]/%d[/color]   " % [stones, v.tasks_done, v.tasks_to_win]
-	if not seeker:
-		d += "[font_size=12][color=#9a9078]СВЕЧИ[/color][/font_size] [color=#f6d06a]%s[/color][color=#6a6252]%s[/color]   " % ["🕯".repeat(v.me.relic) if v.me.relic > 0 else "", "нет — ищите в тайниках (G)" if v.me.relic == 0 else ""]
-	d += "[font_size=12][color=#9a9078]ЗОНА[/color][/font_size] %s\n" % ("вся карта" if v.zone.radius > 20 else "%d кл." % v.zone.radius)
-	d += "[font_size=12][color=#9a9078]ВЕТЕР[/color][/font_size] [color=#8fb0d8][b]%s[/b] %s[/color] · [color=#9a9078]%s[/color]\n" % [WIND_ARROW[v.wind], v.wind_name, WEATHER_TEXT.get(v.weather, v.weather)]
-	# --- дашборд: я ---
-	if not me.caught:
-		var band_word := {"далеко": "далеко", "близко": "близко", "рядом": "РЯДОМ"}
+	var name_col := "#e07a62" if seeker else ("#a6e0d8" if me.caught else "#8fb0d8")
+	ui.head.text = "[font_size=17][color=%s]%s «%s»[/color][/font_size]" % [name_col, "Искатель" if seeker else ("Душа " + viewer if me.caught else "Прятун " + viewer), kit.name]
+	var inv: Array = []
+	for k in me.items:
+		if me.items[k] > 0:
+			inv.append("%s ×%d" % [Content.ITEMS[k].name, me.items[k]])
+	ui.head.tooltip_text = "%s\nЦель: %s\nсила %d · ловкость %d · шаг %d кл. · монеты %d · очки %d\nснаряжение: %s" % [kit.text,
+		"тушите огни, не дайте освятить %d камня" % v.tasks_to_win if seeker else "найти свечи и освятить %d камня" % v.tasks_to_win,
+		me.strength, me.agility, m.speed(m.players[viewer], order_extra.get("sprint", false)), me.coins, me.points, ", ".join(inv) if inv else "—"]
+	var d := ""
+	if me.caught:
+		d = "[color=#9a9078]Вы — душа. Кликните клетку — живые увидят знак.[/color]"
+	else:
 		var bc: Color = BAND_COL.get(v.band, COL.muted)
 		if seeker:
-			d += "\n[font_size=12][color=#9a9078]ДУХ[/color][/font_size]  [font_size=20]%s[/font_size]" % _pips(me.spirit, v.spirit_max, "#e0603a")
-			d += "     [font_size=12][color=#9a9078]КРУГ[/color][/font_size] [font_size=18][color=#%s]%s[/color][/font_size]\n" % [bc.to_html(false), band_word[v.band]]
+			d += "[font_size=16]%s[/font_size] [color=#9a9078]дух[/color]   " % _pips(me.spirit, v.spirit_max, "#e0603a")
 		else:
-			var fear: int = {"далеко": 1, "близко": 2, "рядом": 3}[v.band]
-			d += "\n[font_size=12][color=#9a9078]СТРАХ[/color][/font_size]  [font_size=20]%s[/font_size] [color=#%s]%s[/color]\n" % [_pips(fear, 3, "#" + bc.to_html(false)), bc.to_html(false), {1: "искатель далеко", 2: "искатель близко", 3: "искатель рядом!"}[fear]]
-		d += "[font_size=12][color=#9a9078]СИЛЫ[/color][/font_size]  [font_size=16]%s[/font_size] [color=#6a6252]%d/%d · рывок −%d, бег −%d[/color]\n" % [_pips(me.stamina, v.stamina_max, "#d9a64a"), me.stamina, v.stamina_max, Match.SPRINT_COST, Match.FLEE_COST]
-		# эффекты
+			var fear_n: int = {"далеко": 1, "близко": 2, "рядом": 3}[v.band]
+			d += "[font_size=16]%s[/font_size] [color=#9a9078]страх[/color]   " % _pips(fear_n, 3, "#" + bc.to_html(false))
+		d += "[font_size=14]%s[/font_size] [color=#9a9078]силы %d/%d[/color]" % [_pips(me.stamina, v.stamina_max, "#d9a64a"), me.stamina, v.stamina_max]
+		if not seeker:
+			d += "   [color=#f6d06a]%s[/color][color=#9a9078]%s[/color]" % ["свеча ×%d" % me.relic if me.relic > 0 else "", "" if me.relic > 0 else "свечи нет"]
+		var who := "прятун" if seeker else "искатель"
+		d += "\n[bgcolor=#%s30][color=#%s] %s %s — %s [/color][/bgcolor]" % [bc.to_html(false), bc.to_html(false), "Круг:" if seeker else "Страх:", who,
+			{"далеко": "далеко, 6+ клеток", "близко": "близко, 3–5 клеток", "рядом": "РЯДОМ, 1–2 клетки"}[v.band]]
 		var fx := ""
 		if me.stunned > 0:
-			fx += _chip("оглушён %d" % me.stunned, COL.rust)
+			fx += _chip("оглушён · %d" % me.stunned, COL.rust)
 		if me.snared > 0:
-			fx += _chip("в силке", COL.rust)
+			fx += _chip("в силке · %d" % me.snared, COL.rust)
 		if me.hidden:
 			fx += _chip("спрятан", COL.cold)
 		if me.cloak_turns > 0:
-			fx += _chip("плащ %d" % me.cloak_turns, COL.cold)
+			fx += _chip("плащ · %d" % me.cloak_turns, COL.cold)
 		if me.oil_round == v.round and seeker:
 			fx += _chip("масло: фонарь +1", COL.ochre)
 		if me.relocate:
 			fx += _chip("перебежка +%d" % Match.RELOCATE, COL.cold)
-		for t in v.tasks:
-			if t.mine and t.work > 0 and not t.done:
-				fx += _chip("обряд %d/%d" % [t.work, v.task_work], COL.ochre)
 		if not seeker and not m.in_zone(me.pos):
 			fx += _chip("вне зоны!", COL.rust)
+		for k in ["trap", "snare", "decoy"]:
+			if me.items.get(k, 0) > 0:
+				fx += _chip("%s ×%d" % [Content.ITEMS[k].name.to_lower(), me.items[k]], COL.muted)
 		if fx != "":
-			d += "[font_size=12][color=#9a9078]СОСТОЯНИЕ[/color][/font_size]  " + fx + "\n"
-		var inv: Array = []
-		for k in me.items:
-			if me.items[k] > 0:
-				inv.append("%s ×%d" % [Content.ITEMS[k].name, me.items[k]])
-		d += "[color=#9a9078]сила %d · ловкость %d · шаг %d кл. · монеты %d · очки %d[/color]\n" % [me.strength, me.agility, m.speed(m.players[viewer], order_extra.get("sprint", false)), me.coins, me.points]
-		d += "[color=#9a9078]снаряжение:[/color] %s" % (", ".join(inv) if inv else "—")
+			d += "\n" + fx
 	ui.dash.text = d
-	ui.hint.text = "[color=#d9a64a]Сейчас:[/color] " + _hint(v, my_turn)
+	ui.hint.text = "[color=#d9a64a]Дальше:[/color] " + _hint(v, my_turn)
 
 	# выбор: перки или лавка
 	for ch in ui.choices.get_children():
@@ -1125,27 +1237,35 @@ func _update_ui() -> void:
 			var b := _button(ui.choices, ("✓ " if order_extra.get("buy", "") == id else "") + "%d · %s — %d мон." % [i + 1, it.name, it.price], func(): _toggle_buy(id), it.text + ". Покупка случится вместе с ходом.")
 			b.disabled = me.coins < it.price
 
-	# полоса фаз: ход = прятуны (все разом, тайно) → искатель → итоги
+	# верхняя строка: ход · таймер · приказы · цель · огни · ветер
 	var ph := m.phase
-	var steps := [["Приказы — тайно, все разом", Match.Phase.ORDERS], ["Итоги", -1]]
-	var strip := "[font_size=12][color=#9a9078]ХОД %d ·[/color][/font_size] " % v.turn
-	for i in steps.size():
-		var on: bool = steps[i][1] == ph or (steps[i][1] == -1 and ph == Match.Phase.ENCOUNTER)
-		var mine_step: bool = steps[i][1] == Match.Phase.ORDERS
-		strip += ("[bgcolor=#%s][color=#151613] %s%s [/color][/bgcolor]" % [COL.ochre.to_html(false), steps[i][0], " · вы" if mine_step else ""]) if on else ("[color=#6a6252] %s%s [/color]" % [steps[i][0], " · вы" if mine_step else ""])
-		if i < steps.size() - 1:
-			strip += "[color=#4a4438]→[/color]"
-	if my_turn and timer_on:
-		strip += "   [color=#%s]%d с[/color]" % [(COL.rust if phase_left < 6 else COL.paper).to_html(false), ceili(phase_left)]
-	ui.phase.text = strip
+	var lbl := func(t: String) -> String: return "[font_size=11][color=#9a9078]%s[/color][/font_size]" % t
+	var line := "%s [font_size=20][b]%d[/b][/font_size][color=#6a6252]/%d[/color]    " % [lbl.call("ХОД"), v.turn, Match.MAX_TURNS]
+	if ph == Match.Phase.ENCOUNTER:
+		line += "[color=#e0603a]ВСТРЕЧА[/color]    "
+	elif my_turn and timer_on:
+		line += "[font_size=18][color=#%s]%d с[/color][/font_size]    " % [(COL.rust if phase_left < 6 else COL.paper).to_html(false), ceili(phase_left)]
+	var alive_n := m.players.values().filter(func(p): return not p.caught).size()
+	line += "%s %d/%d    " % [lbl.call("ПРИКАЗЫ"), m.orders.size(), alive_n]
+	var goal := ""
+	for i in v.tasks_to_win:
+		goal += "[color=#f2ead6]✦[/color]" if i < v.tasks_done else "[color=#4a4438]○[/color]"
+	line += "%s %s    " % [lbl.call("ОСВЯТИТЬ"), goal]
+	for t in v.tasks:
+		if t.done:
+			line += "[color=#f08a3a]▲ %s · %d[/color]  " % [Match.DIRS[Match.direction(me.pos, t.pos)] if t.pos != me.pos else "здесь", t.burn]
+	line += "  [color=#8fb0d8]%s %s[/color] [color=#9a9078]· %s[/color]" % [WIND_ARROW[v.wind], v.wind_name, v.weather]
+	if v.zone.radius < 20:
+		line += "  [color=#b2553f]зона %d[/color]" % v.zone.radius
+	ui.phase.text = line
+	ui.phase.tooltip_text = "Ход: все отдают приказы тайно и одновременно, потом ход разыгрывается разом.\nОгни: горящие камни, направление и сколько ходов до освящения.\n" + WEATHER_TEXT.get(v.weather, v.weather)
 	ui.tbar.visible = my_turn and timer_on
 	ui.tbar.max_value = PHASE_TIME.get(ph, 20.0)
 	ui.tbar.value = phase_left
 
 	# панель действия: одно главное действие хода
 	var alive: bool = not me.caught
-	ui.act_title.text = "[color=#9a9078]ДЕЙСТВИЕ ХОДА[/color]  [color=#6a6252][font_size=12]одно на ход · выберите, затем клетку на карте[/font_size][/color]"
-	ui.act_title.get_parent().get_parent().visible = alive
+	ui.bar.visible = true
 	for k in ACTS:
 		var b: Button = ui.acts[k]
 		var reason := _act_reason(k, v)
@@ -1155,22 +1275,14 @@ func _update_ui() -> void:
 		var cnt := ""
 		if k in ["snare", "decoy", "trap"]:
 			cnt = " ×%d" % me.items[k]
-		b.text = "%s%s (%s)" % [ACTS[k].name, cnt, ACTS[k].key]
+		b.text = "%s %s\n%s%s" % [ACT_ICON.get(k, "·"), ACTS[k].key, ACTS[k].name, cnt]
+		b.visible = b.visible and alive
 		b.tooltip_text = (ACTS[k].text % (Match.TASK_WORK if k == "ritual" else Match.SEAL) if "%d" in ACTS[k].text else ACTS[k].text) + ("" if reason == "" else "\n\nСейчас нельзя: " + reason)
-		b.add_theme_stylebox_override("pressed", _box(Color("#5a4520"), COL.ochre, 6))
-	var info: String = ACTS[action].text
-	if "%d" in info:
-		info = info % (Match.TASK_WORK if action == "ritual" else Match.SEAL)
-	var cell_need: bool = action in ["snare", "decoy", "search", "trap"]
-	var status := ""
-	if cell_need:
-		status = "[color=#e0603a]→ кликните клетку на карте[/color]" if not order_extra.has(action) else "[color=#d9a64a]✓ клетка выбрана[/color]"
-	ui.act_info.text = "[b][color=#d9a64a]%s[/color][/b] — %s %s" % [ACTS[action].name, info, status]
-	ui.go.text = ("Дальше ⏎" if me.caught else "Сделать ход ⏎")
+	ui.go.text = ("Дальше ⏎" if me.caught else ("Сделать ход ⏎\n[само через %d с]" % ceili(phase_left) if my_turn and timer_on else ("Ждём остальных…" if alive else "Сделать ход ⏎")))
 	ui.go.disabled = m.phase == Match.Phase.OVER or (alive and not my_turn)
 	ui.sprint.visible = alive
 	ui.sprint.disabled = not my_turn or me.stamina < Match.SPRINT_COST or me.snared > 0
-	ui.sprint.text = ("◉ " if order_extra.get("sprint", false) else "") + "Рывок −%d сил (Q)" % Match.SPRINT_COST
+	ui.sprint.text = ("◉ " if order_extra.get("sprint", false) else "○ ") + "Рывок −%d · Q" % Match.SPRINT_COST
 	var usable := _usable(me)
 	ui.use.visible = alive and not usable.is_empty()
 	ui.use.disabled = not my_turn
@@ -1180,24 +1292,39 @@ func _update_ui() -> void:
 	ui.betray.visible = not seeker and alive and game_mode == "ffa"
 	ui.betray.text = ("◉ Выдать %s (X)" % order_extra.betray) if order_extra.has("betray") else "Выдать (X)"
 
-	# лента событий: по ходам, свежий ход ярче
-	var lt := "[color=#9a9078]ЧТО ПРОИСХОДИТ[/color]\n"
-	var last_turn := -1
-	var shown: Array = log_lines.slice(-9)
-	for e in shown:
-		if e.turn != last_turn:
-			last_turn = e.turn
-			lt += "[font_size=11][color=#6a6252]— ход %d —[/color][/font_size]\n" % e.turn
-		var fresh: bool = e.turn >= v.turn - 1
-		var c: Color = e.col if fresh else Color(e.col, 0.55)
-		lt += "[color=#%s]%s  %s[/color]\n" % [c.to_html(), e.icon, e.text]
-	ui.log.text = lt.strip_edges()
-	var vt := "[color=#9a9078]ГОЛОСА НАВЫКОВ[/color]  [color=#6a6252][font_size=12]жёлтый — уверен и прав, серый — догадка[/font_size][/color]\n"
-	for vo in v.voices:
-		vt += "[color=%s][b]%s[/b] — %s[/color]\n" % ["#d9a64a" if vo.sure else "#a59c88", vo.skill.to_upper(), vo.text]
-	if v.voices.is_empty():
-		vt += "[color=#6a6252]Тишина.[/color]\n"
-	ui.voices.text = vt
+	# лента: три последних события
+	var lt := "[font_size=11][color=#9a9078]ЧТО СЛУЧИЛОСЬ[/color][/font_size]"
+	var shown: Array = log_lines.slice(-3)
+	for i in shown.size():
+		var e: Dictionary = shown[i]
+		var a := 1.0 if i == shown.size() - 1 else (0.8 if i == shown.size() - 2 else 0.55)
+		lt += "\n[color=#%s]%s  %s[/color]" % [Color(e.col, a).to_html(), e.icon, e.text]
+	ui.log.text = lt
+	ui.log.tooltip_text = "\n".join(log_lines.slice(-12).map(func(e): return "ход %d · %s" % [e.turn, e.text]))
+	# голоса: уверенный — яркая рамка, догадка — тусклая
+	for ch in ui.voices.get_children():
+		ch.queue_free()
+	for vo in v.voices.slice(0, 3):
+		var pc := PanelContainer.new()
+		var st := _box(Color(0.07, 0.065, 0.05, 0.9), COL.ochre if vo.sure else Color(COL.muted, 0.45), 8)
+		st.set_corner_radius_all(10)
+		st.set_border_width_all(2 if vo.sure else 1)
+		pc.add_theme_stylebox_override("panel", st)
+		var r := RichTextLabel.new()
+		r.bbcode_enabled = true
+		r.fit_content = true
+		r.scroll_active = false
+		r.custom_minimum_size.x = 250
+		r.text = "[font_size=11][color=#%s]%s[/color][/font_size]  [color=%s]%s[/color]" % [("d9a64a" if vo.sure else "9a9078"), vo.skill.to_upper(), "#f3d9a0" if vo.sure else "#cfc5aa", vo.text]
+		pc.add_child(r)
+		ui.voices.add_child(pc)
+	# страх: края экрана цветом близости
+	var bcol: Color = BAND_COL.get(v.band, COL.muted)
+	fear.material.set_shader_parameter("col", bcol)
+	fear.visible = not me.caught and v.band != ""
+	_place_hud.call_deferred()
+	hud.queue_redraw()
+	ui.mini.queue_redraw()
 
 
 func _hint(v: Dictionary, my_turn: bool) -> String:
@@ -1235,7 +1362,7 @@ func _hint(v: Dictionary, my_turn: bool) -> String:
 			lead = "[color=#e0603a]Идёт обряд — камень светится. Сорвите его![/color] "
 		elif v.band == "рядом" and not v.others.any(func(o): return o.role == Match.Role.HIDER and not o.caught):
 			lead = "Круг «рядом», а в свете никого — обыщите стог (F). "
-		t = lead + "Кликните клетку в подсвеченной зоне. Улики: шум, тревоги ▲, вороны, следы."
+		t = lead + "кликните клетку в подсвеченной зоне. Улики: шум, тревоги ▲, вороны, следы."
 	else:
 		var stone: bool = v.tasks.any(func(x): return x.pos == me.pos and not x.done)
 		if stone:
@@ -1250,9 +1377,7 @@ func _hint(v: Dictionary, my_turn: bool) -> String:
 	if v.shops.has(me.pos):
 		t = "вы в своей лавке — купите что-нибудь кнопкой ниже. " + t
 	if not plan.is_empty():
-		t += "\n[color=#e6dcc0]План: %s.[/color] Затем «Сделать ход»." % ", ".join(plan)
-	else:
-		t += " Затем «Сделать ход» (можно и стоять на месте)."
+		t += "\n[color=#e6dcc0]План: %s.[/color]" % ", ".join(plan)
 	return t
 
 
@@ -1422,8 +1547,21 @@ func _cell_info(c: Vector2i) -> String:
 	if v.zone.radius < 20 and not m.in_zone(c):
 		out.append("Вне зоны: прятун, закончивший ход здесь, выдаёт себя.")
 	if not me.caught and _pending().has(viewer) and m.grid.passable(c) and c != me.pos:
-		var r := _reachable()
-		out.append("Дойдёте за этот ход." if r.has(c) else "За один ход не дойти (скорость %d)." % m.speed(m.players[viewer]))
+		var sp := m.speed(m.players[viewer], order_extra.get("sprint", false))
+		var route := m.grid.path(me.pos, c, 99)
+		var cost := 0
+		for i in range(1, route.size()):
+			cost += m.grid.cost(route[i])
+		var head := "%d шаг%s · " % [cost, "" if cost == 1 else ("а" if cost < 5 else "ов")]
+		if _reachable().has(c):
+			var does := "клик — идти сюда"
+			if m.tasks.any(func(t): return t.pos == c and t.done) and m.players[viewer].role == Match.Role.SEEKER:
+				does = "клик — дойти и потушить (E)"
+			elif m.grid.get_cell(c) == Grid.Cell.HIDE and m.players[viewer].role == Match.Role.HIDER:
+				does = "клик — идти; «Спрятаться» (Z) или «Искать свечу» (G)"
+			out.push_front(head + "дойдёте за ход · " + does)
+		else:
+			out.push_front(head + "за ход не дойти: ваш шаг %d%s" % [sp, "" if order_extra.get("sprint", false) else ", с рывком %d" % (sp + Match.SPRINT)])
 	return "\n".join(out)
 
 
@@ -1595,6 +1733,13 @@ func _process(dt: float) -> void:
 			disp[id] = p.move_toward(to, step)
 			facing[id] = Vector2i((to - p).sign()) if absf((to - p).x) > absf((to - p).y) * 2 or absf((to - p).y) > absf((to - p).x) * 2 else facing.get(id, Vector2i(0, -1))
 		busy = true
+	cam = disp.get(viewer, _center(m.players[viewer].pos)) if not peek else cam
+	_camera()
+	if peek and Time.get_ticks_msec() > peek_until:
+		peek = false
+	var bn: float = 0.32 if v.band == "далеко" else (0.42 if v.band == "близко" else 0.5 + 0.2 * sin(Time.get_ticks_msec() / 160.0))
+	fear.material.set_shader_parameter("k", bn)
+	hud.queue_redraw()
 	# зона сжимается плавно
 	var zr: float = (v.zone.radius + 0.5) * C if v.zone.radius < 20 else 30.0 * C
 	if zone_disp < 0:
@@ -1621,6 +1766,98 @@ func _process(dt: float) -> void:
 		lv.direction = Vector2(v.wind)
 	if busy or v.band == "рядом" or not crow_t.is_empty() or m.tasks.any(func(t): return t.done or t.holy or (t.work > 0 and not t.done)):
 		top.queue_redraw()                       # анимации на поле
+
+
+const MINI_COL := {".": Color("#3c4a33"), ":": Color("#6b5a3c"), "b": Color("#6b5a3c"), "T": Color("#1f3328"), "#": Color("#5a3e2a"), "d": Color("#5a3e2a"), "~": Color("#25383e"), "f": Color("#3b5258"), "r": Color("#4a4a2c"), "h": Color("#8a7a4a")}
+
+
+func _draw_mini() -> void:
+	if not m:
+		return
+	var v := m.view_for(viewer)
+	var c: Control = ui.mini
+	var k: float = minf(c.size.x, c.size.y) / N
+	c.draw_set_transform(Vector2((c.size.x - k * N) / 2, 0))
+	for y in N:
+		for x in N:
+			var known: bool = seen.has(Vector2i(x, y))
+			c.draw_rect(Rect2(Vector2(x, y) * k, Vector2(k, k)), MINI_COL.get(MAP[y][x], COL.grass) if known else Color("#141410"))
+	var dot := func(p: Vector2i, col: Color, r: float) -> void: c.draw_circle((Vector2(p) + Vector2(0.5, 0.5)) * k, r, col)
+	for t in v.tasks:
+		dot.call(t.pos, Color("#f2ead6") if t.holy else (Color("#f08a3a") if t.done else Color("#8a8270")), k * (0.5 if t.done or t.holy else 0.38))
+	for s in v.shops:
+		c.draw_rect(Rect2(Vector2(s) * k + Vector2(1, 1), Vector2(k - 2, k - 2)), COL.shop)
+	for p in v.alarms:
+		dot.call(p, Color("#e0603a"), k * 0.5)
+		c.draw_arc((Vector2(p) + Vector2(0.5, 0.5)) * k, k * 0.95, 0, TAU, 16, Color("#e0603a"), 1.5)
+	for p in v.noises:
+		c.draw_arc((Vector2(p) + Vector2(0.5, 0.5)) * k, k * 0.8, 0, TAU, 16, COL.paper, 1.2)
+	for p in v.crows + v.barks:
+		dot.call(p, COL.muted, k * 0.35)
+	for o in v.others:
+		dot.call(o.pos, COL.seeker if o.role == Match.Role.SEEKER else (COL.soul if o.caught else COL.hider), k * 0.42)
+	dot.call(v.me.pos, Color.WHITE, k * 0.5)
+	dot.call(v.me.pos, COL.seeker if v.me.role == Match.Role.SEEKER else COL.hider, k * 0.32)
+	var vs := get_viewport_rect().size
+	var a := -board.position / board.scale.x / C
+	c.draw_rect(Rect2(a * k, vs / board.scale.x / C * k).intersection(Rect2(Vector2.ZERO, Vector2(k, k) * N)), Color(COL.paper, 0.8), false, 1.5)
+	c.draw_set_transform(Vector2.ZERO)
+
+
+func _mini_input(ev: InputEvent) -> void:
+	if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+		var k: float = minf(ui.mini.size.x, ui.mini.size.y) / N
+		cam = (ev.position - Vector2((ui.mini.size.x - k * N) / 2, 0)) / k * C
+		peek = true
+		peek_until = Time.get_ticks_msec() + 2500
+
+
+## Указатели к важному за краем экрана: тревоги, шум обряда, огни, вороны, лай, знаки душ.
+func _draw_pointers() -> void:
+	if not m:
+		return
+	var v := m.view_for(viewer)
+	var vs := get_viewport_rect().size
+	var me: Vector2i = v.me.pos
+	var pts: Array = []
+	for p in v.alarms:
+		pts.append([p, Color("#e0603a"), "Тревога"])
+	for t in v.tasks:
+		if t.done:
+			pts.append([t.pos, Color("#f08a3a"), "Огонь · %d" % t.burn])
+	for p in v.noises:
+		pts.append([p, COL.paper, "Шум обряда"])
+	for p in v.crows:
+		pts.append([p, COL.muted, "Вороны"])
+	for p in v.barks:
+		pts.append([p, COL.ochre, "Лай"])
+	for p in v.signals:
+		pts.append([p, COL.soul, "Знак души"])
+	var top_y: float = ui.top.position.y + ui.top.size.y + 40
+	var inset := Rect2(Vector2(60, top_y), vs - Vector2(120, top_y + ui.mid.size.y + 40))
+	for it in pts:
+		var sp: Vector2 = board.position + _center(it[0]) * board.scale.x
+		if inset.grow(40).has_point(sp):
+			continue
+		var c := vs / 2
+		var dir := (sp - c).normalized()
+		var tt := INF                                  # луч из центра до рамки inset
+		if dir.x != 0:
+			tt = minf(tt, ((inset.end.x if dir.x > 0 else inset.position.x) - c.x) / dir.x)
+		if dir.y != 0:
+			tt = minf(tt, ((inset.end.y if dir.y > 0 else inset.position.y) - c.y) / dir.y)
+		var at := c + dir * tt
+		var col: Color = it[1]
+		var text := "%s · %d кл." % [it[2], Grid.dist(it[0], me)]
+		var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x + 34
+		var r := Rect2(at - Vector2(w / 2, 13), Vector2(w, 26))
+		r.position = r.position.clamp(Vector2(4, 4), vs - r.size - Vector2(4, 4))
+		var st := _box(Color(0.07, 0.06, 0.05, 0.9), col, 0)
+		st.set_corner_radius_all(13)
+		hud.draw_style_box(st, r)
+		var ac := r.position + Vector2(14, 13)
+		hud.draw_colored_polygon(PackedVector2Array([ac + dir * 7, ac + dir.rotated(2.4) * 6, ac + dir.rotated(-2.4) * 6]), col)
+		hud.draw_string(font, r.position + Vector2(26, 18), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, col.lightened(0.2))
 
 
 ## Баннер смены фазы поверх поля.
