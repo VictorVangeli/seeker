@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<!-- Макет HUD (на согласование): карта на весь экран, HUD поверх. Фон и фигуры — запечённые ассеты genart.
+     Снимок: sh concept/hud/shot.sh → concept/hud/hud.png -->
+<html lang="ru"><head><meta charset="utf-8"><title>Seeker — макет HUD</title>
+<style>
+:root{--ink:#151613;--paper:#e6dcc0;--muted:#9a9078;--ochre:#d9a64a;--rust:#b2553f;--cold:#8fb0d8;--fire:#f08a3a;--panel:rgba(22,20,15,.86);--line:rgba(154,144,120,.28);--C:94.5px}
+*{box-sizing:border-box;margin:0}
+body{width:1512px;height:870px;overflow:hidden;background:#0c0d0a;font-family:Georgia,"PT Serif",serif;color:var(--paper)}
+.map{position:absolute;left:0;top:0;width:1512px;height:1512px;background:url(../../assets/map_dusk.png) 0 0/100% 100%}
+.cell{position:absolute;width:var(--C);height:var(--C)}
+.spr{position:absolute;width:calc(var(--C)*1.15);height:calc(var(--C)*1.15);transform:translate(-50%,-50%);background-size:contain}
+.dark{position:absolute;inset:0;background:radial-gradient(circle at 614px 331px,rgba(0,0,0,0) 0,rgba(0,0,0,0) 250px,rgba(8,9,6,.55) 330px,rgba(8,9,6,.72) 700px)}
+.lamp{position:absolute;left:614px;top:331px;width:560px;height:560px;transform:translate(-50%,-50%);background:radial-gradient(circle,rgba(255,200,110,.28),rgba(255,180,90,.08) 55%,transparent 70%)}
+.reach{position:absolute;border:2px solid rgba(240,215,160,.6);background:rgba(240,200,130,.1);border-radius:3px}
+.reach.far{border-color:rgba(240,215,160,.3);background:rgba(240,200,130,.05)}
+.target{border:3px solid #f0d7a0;background:rgba(240,200,130,.28)}
+.panel{position:absolute;background:var(--panel);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(3px)}
+.k{display:inline-block;min-width:20px;padding:1px 5px;border:1px solid rgba(230,220,192,.45);border-radius:4px;font-size:12px;text-align:center;color:var(--paper);background:rgba(0,0,0,.35)}
+.lbl{font-size:11px;letter-spacing:.12em;color:var(--muted);text-transform:uppercase}
+/* верх: ход, таймер, цель, ветер */
+.top{left:50%;top:14px;transform:translateX(-50%);white-space:nowrap;display:flex;align-items:center;gap:22px;padding:8px 18px}
+.turn b{font-size:24px}.turn span{color:var(--muted)}
+.ring{width:46px;height:46px;border-radius:50%;background:conic-gradient(var(--ochre) 0 60%,rgba(255,255,255,.1) 0);display:grid;place-items:center}
+.ring i{width:36px;height:36px;border-radius:50%;background:#1a1812;display:grid;place-items:center;font-style:normal;font-size:15px}
+.goal{display:flex;gap:8px;align-items:center}
+.slot{width:30px;height:30px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;font-size:15px}
+.slot.holy{border-color:var(--paper);background:rgba(242,234,214,.16)}
+.burn{display:flex;gap:6px}.burn span{padding:3px 8px;border-radius:12px;background:rgba(240,138,58,.18);border:1px solid rgba(240,138,58,.6);color:var(--fire);font-size:14px}
+.wind{font-size:14px;color:var(--cold)}
+/* герой */
+.hero{left:16px;bottom:16px;width:300px;padding:12px 14px;display:grid;grid-template-columns:62px 1fr;gap:4px 12px}
+.portrait{grid-row:span 3;width:62px;height:62px;border-radius:50%;border:2px solid var(--rust);background:#2a1d17 url(../../assets/seeker.png) center/120%}
+.hero h3{font-size:17px;color:#e07a62;font-weight:normal}
+.pips{font-size:16px;letter-spacing:2px}.pips small{font-size:12px;color:var(--muted);letter-spacing:0;margin-left:6px}
+.band{grid-column:span 2;margin-top:6px;padding:5px 10px;border-radius:8px;background:rgba(217,166,74,.14);border:1px solid rgba(217,166,74,.5);color:var(--ochre);font-size:14px}
+/* действия */
+.bar{left:50%;bottom:16px;transform:translateX(-50%);padding:10px 12px 12px;width:600px}
+.next{font-size:15px;line-height:1.35;margin:0 4px 10px}.next b{color:var(--ochre);font-weight:normal}
+.acts{display:flex;gap:8px}
+.act{flex:1;height:64px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.03);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;position:relative;font-size:13px}
+.act .ic{font-size:21px;line-height:1}
+.act .k{position:absolute;top:4px;right:4px;font-size:10px;min-width:16px;padding:0 3px}
+.act.on{border:2px solid var(--ochre);background:rgba(217,166,74,.2);color:#f3d9a0}
+.act.hot{box-shadow:0 0 0 2px rgba(240,138,58,.8),0 0 18px rgba(240,138,58,.45)}
+.act.off{opacity:.32}
+.act .n{font-size:10px;color:var(--muted)}
+.go{right:16px;bottom:16px;width:210px;height:100px;border:none;background:var(--ochre);color:var(--ink);border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:20px}
+.go small{font-size:12px;opacity:.75}
+.sprint{right:16px;bottom:126px;width:210px;white-space:nowrap;padding:8px 12px;display:flex;align-items:center;gap:10px;font-size:14px}
+.tog{width:34px;height:18px;border-radius:9px;background:rgba(255,255,255,.15);position:relative}.tog::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:var(--muted)}
+/* лента */
+.feed{right:16px;top:86px;width:300px;padding:10px 14px;display:flex;flex-direction:column;gap:8px;font-size:14px;line-height:1.3}
+.feed div{display:flex;gap:8px}.feed div:nth-child(3){opacity:.75}.feed div:nth-child(4){opacity:.45}
+.feed .ic{width:16px;text-align:center}
+/* подсказка у курсора */
+.tip{position:absolute;padding:8px 11px;font-size:13px;line-height:1.35;background:rgba(18,16,12,.93);border:1px solid rgba(217,166,74,.6);border-radius:8px;width:230px}
+.tip b{color:var(--ochre);font-weight:normal}
+.cursor{position:absolute;width:14px;height:14px;border-left:2px solid #fff;border-top:2px solid #fff;transform:rotate(-12deg)}
+/* сноски макета */
+.note{position:absolute;font:12px/1.3 -apple-system,Helvetica,sans-serif;color:#111;background:#ffd84a;padding:3px 7px;border-radius:10px;white-space:nowrap}
+.note::before{content:attr(data-n);display:inline-block;width:16px;height:16px;border-radius:50%;background:#111;color:#ffd84a;text-align:center;margin-right:5px;font-size:11px;line-height:16px}
+</style></head><body>
+<div class="map" id="map"></div>
+<div class="dark"></div><div class="lamp"></div>
+
+<!-- верх -->
+<div class="panel top">
+  <div class="turn"><span class="lbl">ход</span> <b>6</b><span>/15</span></div>
+  <div class="ring"><i>18</i></div>
+  <div><div class="lbl">приказы · все разом</div><div style="font-size:14px">решили 2 из 4</div></div>
+  <div class="goal"><span class="lbl">камни найдено 3/8 · освятить</span><div class="slot holy">✦</div><div class="slot"></div><div class="slot"></div></div>
+  <div class="burn"><span>▲ север · 2 хода</span></div>
+  <div class="wind">→ с запада · ясно</div>
+</div>
+
+<!-- лента -->
+<div class="panel feed">
+  <div class="lbl" style="opacity:1">что случилось</div>
+  <div><span class="ic" style="color:var(--fire)">▲</span><span>Загорелся камень на севере — 2 хода до освящения.</span></div>
+  <div><span class="ic">≈</span><span>Нюх: запах с запада, свежий.</span></div>
+  <div><span class="ic">·</span><span>Обыск стога: пусто.</span></div>
+</div>
+
+<!-- герой -->
+<div class="panel hero">
+  <div class="portrait"></div>
+  <h3>Искатель «Ищейка»</h3>
+  <div class="pips" style="color:#e0603a">●●<span style="color:#4a4438">●</span><small>дух</small></div>
+  <div class="pips" style="color:var(--ochre)">●●●●<span style="color:#4a4438">●●</span><small>силы</small></div>
+  <div class="band">Круг: прятун <b>близко</b> — 3–5 клеток</div>
+</div>
+
+<!-- действия -->
+<div class="panel bar">
+  <div class="next"><b>Дальше:</b> огонь в 2 клетках к северу — выберите «Потушить», клетка с камнем уже отмечена.</div>
+  <div class="acts">
+    <div class="act"><span class="k">W</span><span class="ic">➜</span>Идти</div>
+    <div class="act on hot"><span class="k">E</span><span class="ic">✕</span>Потушить</div>
+    <div class="act"><span class="k">F</span><span class="ic">⌕</span>Обыск</div>
+    <div class="act"><span class="k">T</span><span class="ic">⊗</span>Капкан<span class="n">×2</span></div>
+    <div class="act off"><span class="k">U</span><span class="ic">◍</span>Предмет<span class="n">нет</span></div>
+  </div>
+</div>
+<div class="panel sprint"><div class="tog"></div>Рывок <span class="k">Q</span><span style="color:var(--muted);font-size:12px">+1 кл. −2</span></div>
+<button class="panel go">Сделать ход ⏎<small>или само через 18 с</small></button>
+
+<!-- подсказка у курсора -->
+<div class="tip" style="left:690px;top:120px"><b>Камень · горит</b><br>2 шага, дойдёте за ход.<br>Клик — потушить: 2 хода его не зажечь.</div>
+<div class="cursor" style="left:640px;top:140px"></div>
+
+<!-- сноски -->
+<div class="note" data-n="1" style="left:410px;top:72px">ход, таймер, цель и огни — одной строкой</div>
+<div class="note" data-n="2" style="left:1196px;top:60px">3 последних события</div>
+<div class="note" data-n="3" style="left:16px;top:686px">я: дух, силы, близость</div>
+<div class="note" data-n="4" style="left:456px;top:660px">одна подсказка «что дальше» + 5 действий, нужное подсвечено</div>
+<div class="note" data-n="5" style="left:690px;top:222px">у курсора: цена шага и что сделает клик</div>
+<div class="note" data-n="6" style="left:1330px;top:672px">подтвердить</div>
+
+<script>
+const C=94.5, map=document.getElementById('map');
+const put=(cls,x,y,img,extra='')=>{const d=document.createElement('div');d.className=cls;d.style.left=(x+.5)*C+'px';d.style.top=(y+.5)*C+'px';if(img)d.style.backgroundImage=`url(../../assets/${img}.png)`;d.style.cssText+=extra;map.appendChild(d);return d;};
+[[0,4],[6,1],[12,2],[15,6],[13,13],[9,15],[0,11],[4,9]].forEach(([x,y])=>put('spr',x,y,'task','width:80px;height:80px'));
+put('spr',6,.85,'fire','width:76px;height:76px');                                        // (6,1) горит
+put('spr',0,3.88,'fire','width:52px;height:52px;filter:saturate(.2) brightness(1.6)');    // (0,4) освящён
+const sx=6,sy=3, M=["..TT...:..~~.TTT",".####..:..~~.TTT",".####d.:..~~..TT",".####..:..ff..TT","...:::::..~~....","h..:TT..~~~.h..."];
+for(let y=sy-2;y<=sy+2;y++)for(let x=sx-2;x<=sx+2;x++){const d=Math.abs(x-sx)+Math.abs(y-sy);if(d===0||d>2||!M[y]||'#~d'.includes(M[y][x]))continue;
+  const r=document.createElement('div');r.className='reach'+(d>1?' far':'')+(x===6&&y===1?' target':'');r.style.cssText+=`left:${x*C+4}px;top:${y*C+4}px;width:${C-8}px;height:${C-8}px`;map.appendChild(r);}
+put('spr',6,4,'footprint','width:60px;height:60px;opacity:.75');put('spr',6,5,'footprint','width:60px;height:60px;opacity:.45');
+put('spr',sx,sy,'seeker');
+</script>
+</body></html>
