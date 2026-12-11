@@ -15,6 +15,9 @@ test:  ## Проверки ядра правил без окна
 autoplay:  ## Партия целиком ботами без окна
 	$(GODOT) --headless --path . -- autoplay
 
+balance:  ## Статистика 500 партий ботов (N=число)
+	$(GODOT) --headless --path . -s tests/balance.gd -- $(or $(N),500)
+
 shot:  ## Снимок окна игры (SHOT=файл.png)
 	$(GODOT) --path . -- shot $(abspath $(SHOT))
 
