@@ -25,7 +25,7 @@ static func _shopping(v: Dictionary, order: Dictionary, wish: Array) -> void:
 
 static func _zone_ok(v: Dictionary, c: Vector2i) -> bool:
 	var z: Dictionary = v.zone
-	var r: int = z.next if v.turn % Match.ROUND_LEN == 0 else z.radius
+	var r: int = z.next if z.shrink_in > 0 and z.shrink_in <= Match.ZONE_WARN else z.radius
 	return Vector2(c - z.center).length() <= r + 0.5
 
 
@@ -51,8 +51,10 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 	var seekers: Array = v.others.filter(func(o): return o.role == Match.Role.SEEKER and not o.caught)
 	var threats: Array = seekers.map(func(o): return o.pos)
 	var open_tasks: Array = v.tasks.filter(func(t): return not t.done and not t.holy and t.sealed == 0).map(func(t): return t.pos)
-	if me.relic > 0 and open_tasks.is_empty():     # камней не знаем — разведка: ближайшие неразведанные клетки
-		open_tasks = _unexplored(m, me.pos, Match.Role.HIDER)
+	if open_tasks.any(func(c): return _zone_ok(v, c)):        # камни в круге — в первую очередь: за кругом туман выдаёт и забирает
+		open_tasks = open_tasks.filter(func(c): return _zone_ok(v, c))
+	if me.relic > 0 and open_tasks.is_empty():     # камней не знаем — разведка: ближайшие неразведанные клетки в круге
+		open_tasks = _unexplored(m, me.pos, Match.Role.HIDER, v)
 	if me.relic <= 0:          # без свечи цель — тайники: стога, бурелом, кроны, где ещё не искали
 		open_tasks = []
 		for y in m.grid.h:
@@ -68,6 +70,7 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 						open_tasks = open_tasks.filter(func(c): return Match.direction(me.pos, c) == d) + [me.pos + d]
 				if x.text.contains("прямо здесь"):
 					return {move = me.pos, dig = true, on_found = hider_choice(m, id, rng)}
+		open_tasks = open_tasks.filter(func(c): return _zone_ok(v, c))     # тайники в тумане бесполезны
 	var order := {on_found = hider_choice(m, id, rng)}
 	for o in seekers:     # хитрость: искатель в силке или оглушён — напасть
 		if o.vulnerable:
@@ -92,8 +95,8 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 			score += 5.0
 		if cell == Grid.Cell.COVER:
 			score += 1.0
-		if not _zone_ok(v, c):
-			score -= 6.0
+		if not _zone_ok(v, c):                 # туман забирает — в круг, и чем дальше снаружи, тем сильнее
+			score -= 10.0 + Vector2(c - v.zone.center).length() * 4.0
 		if score > best_score:
 			best_score = score
 			best = c
@@ -122,20 +125,22 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 
 
 ## Несколько ближайших проходимых неразведанных командой клеток.
-static func _unexplored(m: Match, from: Vector2i, role: int) -> Array:
+static func _unexplored(m: Match, from: Vector2i, role: int, v := {}) -> Array:
 	var ex: Dictionary = m.explored.get(role, {})
 	var out: Array = []
 	for y in m.grid.h:
 		for x in m.grid.w:
 			var c := Vector2i(x, y)
-			if m.grid.passable(c) and not ex.has(c):
+			if m.grid.passable(c) and not ex.has(c) and (v.is_empty() or _zone_ok(v, c)):
 				out.append(c)
 	out.sort_custom(func(a, b): return Grid.dist(a, from) < Grid.dist(b, from))
 	return out.slice(0, 4)
 
 
-static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dictionary:
-	_pick_perk(m, id, rng)
+## advise — только совет игроку: перк не выбирается, в приказ добавлено why — почему так.
+static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator, advise := false) -> Dictionary:
+	if not advise:
+		_pick_perk(m, id, rng)
 	var me: Dictionary = m.players[id]
 	var v := m.view_for(id)
 	var order := {stance = seeker_choice(m, id, rng)}
@@ -145,54 +150,69 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 	var burning: Array = v.tasks.filter(func(t): return t.done and not t.holy)
 	# стоит у горящего камня и прятуна не видно — тушить
 	if seen.is_empty() and burning.any(func(t): return t.pos == me.pos):
-		return {stance = order.stance, douse = true, move = me.pos}
+		return {stance = order.stance, douse = true, move = me.pos, why = "вы у огня — тушите: +%d" % Match.PTS.douse}
 	burning = burning.filter(func(t): return t.eta <= t.burn)     # только огни, к которым успеть
 	burning.sort_custom(func(a, b): return a.eta < b.eta)
 	if not burning.is_empty() and not me.snared:                # огонь в шаге — дойти и потушить с ходу
 		var can_sprint: bool = me.stamina >= Match.SPRINT_COST
 		for sp in ([false, true] if can_sprint else [false]):
 			if m.grid.reach(me.pos, m.speed(me, sp)).has(burning[0].pos):
-				var o := {stance = order.stance, move = burning[0].pos, douse = true}
+				var o := {stance = order.stance, move = burning[0].pos, douse = true, why = "огонь в шаге — дойти и потушить этим ходом"}
 				if sp:
 					o.sprint = true
 				return o
+	var why := ""
 	if not burning.is_empty() and seen.all(func(o): return Grid.dist(o.pos, me.pos) > 2):
 		goal = burning[0].pos                # успеть к огню важнее погони за дальним прятуном
+		why = "к огню: дойдёте за %d, а освятится через %d" % [burning[0].eta, burning[0].burn]
 	elif not seen.is_empty():
 		goal = seen[0].pos
+		why = "прятун на виду — догнать"
 	elif not rituals.is_empty():           # обряд виден сквозь туман — сорвать
 		goal = rituals[0].pos
+		why = "у камня обряд — сорвать"
 	elif not burning.is_empty():
 		goal = burning[0].pos               # горящий камень — потушить, пока не освятился
+		why = "к огню"
 	elif not v.barks.is_empty():
 		goal = v.barks[0]
+		why = "собака лаяла — там кто-то есть"
 	elif not v.alarms.is_empty():
 		goal = v.alarms[0]
+		why = "тревога — прятун выдал себя"
 	elif not v.crows.is_empty():
 		goal = v.crows[0]
+		why = "вороны взлетели — там кто-то прошёл"
 	elif not v.noises.is_empty():
 		goal = v.noises[0]
+		why = "шум — проверить"
 	else:
 		for x in v.voices:
 			if x.skill in ["Нюх", "Слух"] or (x.skill == "Выслеживание" and x.sure):
 				for d in Match.DIRS:
 					if x.text.contains(Match.DIRS[d]):
 						goal = me.pos + d * 4
+						why = "%s: на %s" % [x.skill.to_lower(), Match.DIRS[d]]
 						break
 			if goal != null:
 				break
+	if (goal == null or why.begins_with("по ") or why.contains(": на ")) and v.zone.radius < 20 and not _zone_ok(v, me.pos) and burning.is_empty() and seen.is_empty():
+		goal = v.zone.center             # в тумане фонарь слабеет, а прятуны всё равно в круге
+		why = "в круг: за туманом фонарь слабеет, а прятуны — внутри"
 	if goal == null and not v.tracks.is_empty():
 		var strongest: Dictionary = v.tracks[0]
 		for t in v.tracks:
 			if t.strength > strongest.strength:
 				strongest = t
 		goal = strongest.pos
+		why = "по самому свежему следу"
 	if goal == null:
 		var open_tasks: Array = v.tasks.filter(func(t): return not t.done and not t.holy).map(func(t): return t.pos)
 		if open_tasks.is_empty():
-			open_tasks = _unexplored(m, me.pos, Match.Role.SEEKER)
+			open_tasks = _unexplored(m, me.pos, Match.Role.SEEKER, v)
 		if not open_tasks.is_empty():
 			goal = open_tasks[rng.randi() % open_tasks.size()]     # прятунам туда всё равно идти; не знаем камней — разведка
+			why = "стеречь камень — прятунам туда идти" if v.tasks.any(func(t): return t.pos == goal) else "разведать: камни ещё не найдены"
 	var sprint: bool = goal != null and Grid.dist(goal, me.pos) > m.speed(me) and me.stamina >= Match.SPRINT_COST + 2
 	var cells: Array = m.grid.reach(me.pos, m.speed(me, sprint)).keys()
 	if cells.is_empty():
@@ -203,6 +223,9 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 			if Grid.dist(c, goal) < Grid.dist(to, goal):
 				to = c
 	order.move = to
+	order.why = why if why != "" else "осмотреться"
+	if v.zone.radius < 20 and Vector2(to - v.zone.center).length() > v.zone.radius + 0.5:
+		order.why += " (осторожно: туман)"
 	if sprint and m.grid.path(me.pos, to, m.speed(me)).is_empty():
 		order.sprint = true
 	if v.band == "рядом" and seen.is_empty():     # круг «рядом», а никого не видно — обыскать стог
@@ -216,6 +239,7 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 			var pick: Array = spots[rng.randi() % spots.size()]
 			order.move = pick[0]
 			order.search = pick[1]
+			order.why = "прятун рядом, но не виден — обыскать стог"
 			order.erase("sprint")
 	if not order.has("search") and me.items.trap > 0 and rng.randf() < 0.3:
 		for d in Grid.DIRS:

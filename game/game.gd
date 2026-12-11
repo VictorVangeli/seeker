@@ -72,6 +72,7 @@ var on_found := "flee"
 var log_lines: Array = []             # лента: {turn, icon, text, col}
 var off_flags := {}
 var action := "move"              # главное действие хода — одно
+var advice := {}                  # совет хода искателю: {move, why, douse?, search?} — клавиша V
 var timer_on := true
 var phase_left := 0.0             # таймер фазы, с
 var phase_key := ""               # ход+фаза, для которых заведён таймер и показан баннер
@@ -82,7 +83,7 @@ var flash_seen := 0
 var crow_t := {}                  # клетка -> время взлёта ворон
 var banner: Label
 var flash_rect: ColorRect
-const PHASE_TIME := {Match.Phase.ORDERS: 30.0, Match.Phase.ENCOUNTER: 12.0}   # приказы (все разом), встреча
+const PHASE_TIME := {Match.Phase.ORDERS: 20.0, Match.Phase.ENCOUNTER: 12.0}   # приказы (все разом), встреча
 const ACTS := {
 	"move": {name = "Идти", key = "W", side = -1, text = "Просто перейти на выбранную клетку (или остаться). Кликните клетку в подсвеченной зоне."},
 	"dig": {name = "Искать свечу", key = "G", side = 1, text = "Обшарить тайник на клетке, куда идёте (стог, бурелом, под кроной). Свеча нужна для обряда. «Чутьё» подскажет, где пахнет воском."},
@@ -722,9 +723,9 @@ func _unblock() -> void:
 	var cells: Array = _reachable().keys()
 	cells.append(m.players[viewer].pos)
 	cells.append(target)
-	var rects: Array = cells.map(func(c): return Rect2(board.position + Vector2(c) * C * k, Vector2(C, C) * k))
+	var rects: Array = cells.map(func(c): return Rect2(board.position + Vector2(c) * C * k, Vector2(C, C) * k).abs())
 	for pnl in [ui.voices, ui.right, ui.choices, toast]:
-		var r: Rect2 = pnl.get_global_rect()
+		var r: Rect2 = pnl.get_global_rect().abs()
 		var hit: bool = pnl.visible and rects.any(func(x): return x.intersects(r))
 		pnl.modulate.a = lerpf(pnl.modulate.a, 0.18 if hit else (1.0 if pnl != toast else pnl.modulate.a), 0.25)
 		if pnl != toast:
@@ -975,6 +976,7 @@ static func build_match(seed_value: int, time := "dusk", mode := "team", weather
 		mm.add_player(id, Match.Role.HIDER, spawn[id], {role = hider_kits[i], agility = 12 + r.randi() % 3})
 	var stones := _stones(r, spawn.values())
 	mm.set_tasks(stones)
+	mm.place_zone()
 	mm.set_kennels(_cells(["d"]))
 	var spots: Array = []                       # тайники — в стогах, буреломе и под кронами
 	for y in N:
@@ -1201,8 +1203,14 @@ func _humanize(e: String) -> Dictionary:
 		return {} if seeker or not mine else {text = "Вы вышли из стога." if e.contains("укрытия") else "Напасть не на кого: искатель не уязвим.", icon = "·", col = COL.muted}
 	if e.contains(" выдал "):
 		return {text = "Предательство: искатель узнал место одного из прятунов.", icon = "▲", col = COL.rust}
-	if e.begins_with("раунд"):
-		return {text = e.capitalize() if false else "Р" + e.substr(1) + ".", icon = "◎", col = COL.rust}
+	if e.begins_with("туман сходится"):
+		return {text = "Туман сходится: всё за кругом выдаёт себя и гаснет.", icon = "◎", col = COL.rust}
+	if e.begins_with("туман забрал"):
+		return {text = "Туман забрал %s — вернётся через %d хода без свечи." % [e.get_slice(" ", 2), Match.RESPAWN], icon = "◎", col = COL.rust}
+	if e.ends_with("в тумане за кругом"):
+		return {text = e.get_slice(" ", 0) + " в тумане за кругом: виден и слабеет.", icon = "◎", col = COL.rust}
+	if e.begins_with("раунд"):     # раунд — только перки; про туман говорит его собственное событие
+		return {}
 	if e.begins_with("ветер"):
 		return {text = "В" + e.substr(1) + ".", icon = "≈", col = COL.cold}
 	return {text = e[0].to_upper() + e.substr(1) + ".", icon = "·", col = COL.paper}
@@ -1315,14 +1323,14 @@ func _rules_text() -> String:
 	var t := ""
 	if me.role == Match.Role.SEEKER:
 		t = "[font_size=22]Вы — искатель «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [kit.name, kit.text]
-		t += "[b]Цель:[/b] первым набрать %d очков. Вам: поймали прятуна — +%d, потушили огонь — +%d. Прятунам: освятили камень — +%d, отняли у вас дух — +%d. Таймера нет: зона сужается, встречи неизбежны. Поймали всех — победа сразу. Зажжённый камень горит %d хода, и его огонь виден всем: успейте дойти и потушить (E). Потушенный %d хода не зажечь. Каждый освящённый камень гасит ваш фонарь на клетку, каждый потушенный огонь возвращает свет. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы стали жертвой.\n\n" % [Match.WIN_SCORE, Match.PTS.catch, Match.PTS.douse, Match.PTS.holy, Match.PTS.spirit, Match.HOLD, Match.SEAL, Match.SPIRIT]
+		t += "[b]Цель:[/b] первым набрать %d очков. Вам: поймали прятуна — +%d, потушили огонь — +%d. Прятунам: освятили камень — +%d, отняли у вас дух — +%d. Таймера нет: круг тумана сходится актами (вся карта → 6 → 4 → 2), о сужении предупреждают за %d хода пунктиром. За кругом ваш фонарь светит на 2 клетки меньше, а прятун виден вам, теряет силы и на второй ход пропадает в тумане (+%d вам, вернётся через %d хода без свечи). Финальный круг всегда накрывает камень — там и решится партия. Поймали всех разом — победа сразу. При равном счёте на финише играют до перевеса. «Совет хода» (V) подскажет, куда идти и почему. Зажжённый камень горит %d хода, и его огонь виден всем: успейте дойти и потушить (E). Потушенный %d хода не зажечь. Каждый освящённый камень гасит ваш фонарь на клетку, каждый потушенный огонь возвращает свет. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы стали жертвой.\n\n" % [Match.WIN_SCORE, Match.PTS.catch, Match.PTS.douse, Match.PTS.holy, Match.PTS.spirit, Match.ZONE_WARN, Match.PTS.fog, Match.RESPAWN, Match.HOLD, Match.SEAL, Match.SPIRIT]
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом: прятуны не знают, куда пойдёте вы, вы — куда они. Кликните клетку в подсвеченной зоне, затем «Сделать ход». Рывок (Q) — дальше, но тратит выносливость.\n\n"
 		t += "[b]Что вы видите:[/b] всё в свете фонаря, кроме спрятанных в стогах. [b]Круг близости[/b] вокруг вас: широкий синий — прятуны далеко, жёлтый — близко (3–5 клеток), тесный красный — рядом (1–2). Круг «рядом», а в свете никого — обыщите стог (F).\n\n"
 		t += "[b]Улики:[/b] шум обряда (кольца), тревоги капканов, вороны, следы. «Выслеживание» читает только видимый след, «Нюх» — запах по ветру. Жёлтый голос уверен и не лжёт.\n\n"
 		t += "[b]Встреча:[/b] закончите ход рядом с прятуном или пройдите вплотную — оба тайно выбираете действие, затем d20. Каждые 3 хода зона-круг сужается."
 	else:
 		t = "[font_size=22]Вы — прятун %s «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [viewer, kit.name, kit.text]
-		t += "[b]Цель:[/b] первыми набрать %d очков: освятить камень — +%d, отнять у искателя дух — +%d. Искатель получает +%d за пойманного и +%d за потушенный огонь. Таймера нет: зона сужается, отсидеться не выйдет.\n\n" % [Match.WIN_SCORE, Match.PTS.holy, Match.PTS.spirit, Match.PTS.catch, Match.PTS.douse]
+		t += "[b]Цель:[/b] первыми набрать %d очков: освятить камень — +%d, отнять у искателя дух — +%d. Искатель получает +%d за пойманного и +%d за потушенный огонь. Таймера нет: круг тумана сходится (вся карта → 6 → 4 → 2), сужение видно за %d хода. Кто закончил ход за кругом — виден искателю и теряет 2 силы; второй ход подряд — туман забирает (+%d искателю), через %d хода вы вернётесь без свечи. Пойманные тоже возвращаются. Финальный круг всегда накрывает камень.\n\n" % [Match.WIN_SCORE, Match.PTS.holy, Match.PTS.spirit, Match.PTS.catch, Match.PTS.douse, Match.ZONE_WARN, Match.PTS.fog, Match.RESPAWN]
 		t += "[b]Свеча:[/b] без неё обряд не начать. Свечи спрятаны в тайниках — стогах, буреломе, под кронами. Встаньте туда и «Искать свечу» (G). «Чутьё» подсказывает, где пахнет воском; пустые тайники отмечаются. Пойманный роняет свечу.\n\n"
 		t += "[b]Обряд:[/b] со свечой у камня — «Обряд» (E). Камень загорится и будет гореть %d хода: огонь виден искателю сквозь туман, и он может его потушить. Догорел — камень освящён навсегда. Отвлекайте искателя от горящих камней.\n\n" % Match.HOLD
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом. Искатель не знает, куда вы пойдёте, — но и вы не знаете, куда он.\n\n"
@@ -1402,6 +1410,39 @@ func _act_reason(k: String, v: Dictionary) -> String:
 			if not v.others.any(func(o): return o.role == Match.Role.SEEKER and o.get("vulnerable", false)) and m.grid.get_cell(me.pos) != Grid.Cell.HIDE:
 				return "искатель не уязвим (не в силке, не оглушён), а вы не в стогу"
 	return ""
+
+
+## Решающие моменты гонки — громко, один раз за ход.
+func _drama() -> void:
+	if m.phase != Match.Phase.ORDERS:
+		return
+	var v := m.view_for(viewer)
+	var fires: Array = v.tasks.filter(func(t): return t.done)
+	var seeker: bool = m.players[viewer].role == Match.Role.SEEKER
+	if not fires.is_empty() and v.score_h + Match.PTS.holy >= v.win_score:
+		_feed("Решающий огонь! Освятят — прятуны победят." if seeker else "Решающий огонь! Освятится — победа.", "▲", COL.rust)
+	elif v.score_s + Match.PTS.catch >= v.win_score:
+		_feed("Ещё одна поимка или потушенный огонь — и вы победили." if seeker else "Искателю осталась одна поимка — не попадайтесь!", "▲", COL.rust)
+	if v.zone.shrink_in == Match.ZONE_WARN:
+		_feed("Через %d хода туман сойдётся до круга %d — всё снаружи выдаст себя." % [v.zone.shrink_in, v.zone.next], "◎", COL.rust)
+
+
+## Принять совет хода: та же цель и действие, что выбрал бы опытный искатель.
+func _take_advice() -> void:
+	if advice.is_empty() or not _pending().has(viewer):
+		return
+	order_extra = {}
+	action = "move"
+	aim = ""
+	target = advice.move
+	if advice.get("douse", false):
+		action = "douse"
+	elif advice.has("search"):
+		action = "search"
+		order_extra.search = advice.search
+	if advice.get("sprint", false):
+		order_extra.sprint = true
+	_redraw()
 
 
 func _select(k: String) -> void:
@@ -1575,8 +1616,8 @@ func _update_ui() -> void:
 			fx += _chip("масло: фонарь +1", COL.ochre)
 		if me.relocate:
 			fx += _chip("перебежка +%d" % Match.RELOCATE, COL.cold)
-		if not seeker and not m.in_zone(me.pos):
-			fx += _chip("вне зоны!", COL.rust)
+		if v.zone.radius < 20 and not m.in_zone(me.pos):
+			fx += _chip("в тумане! %s" % ("фонарь −2" if seeker else "виден, −2 силы, ещё ход — заберёт"), COL.rust)
 		if fx != "":
 			d += "\n" + fx
 	ui.dash.text = d
@@ -1618,8 +1659,10 @@ func _update_ui() -> void:
 	var fires_n: int = v.tasks.filter(func(t): return t.done).size()
 	if fires_n > 0:
 		sub.append("[color=#f08a3a]огней %d[/color]" % fires_n)
-	if v.zone.radius < 20:
-		sub.append("[color=#c9704f]зона %d[/color]" % v.zone.radius)
+	if v.zone.shrink_in > 0 and v.zone.shrink_in <= Match.ZONE_WARN:
+		sub.append("[color=#e0704f]туман через %d → круг %d[/color]" % [v.zone.shrink_in, v.zone.next])
+	elif v.zone.radius < 20:
+		sub.append("[color=#c9704f]круг %d[/color]" % v.zone.radius)
 	sub.append("%s ветер %s, %s" % [WIND_ARROW[v.wind], v.wind_name, v.weather])
 	ui.sub.text = "[color=#9a9078]%s[/color]" % "   ·   ".join(sub)
 	ui.sub.tooltip_text = WEATHER_TEXT.get(v.weather, v.weather)
@@ -1728,7 +1771,8 @@ func _hint(v: Dictionary, my_turn: bool) -> String:
 				lead += "Огней %d — выберите один. " % fires.size()
 		elif v.band == "рядом" and not v.others.any(func(o): return o.role == Match.Role.HIDER and not o.caught):
 			lead = "Круг «рядом», а в свете никого — обыщите стог (F). "
-		t = lead + "кликните клетку в подсвеченной зоне. Улики: шум, тревоги ▲, вороны, следы."
+		var tip := ("[color=#e8c878]Совет (V): %s.[/color] " % advice.why) if advice.has("why") else ""
+		t = lead + tip + "Или кликните клетку сами. Улики: шум, тревоги ▲, вороны, следы."
 	else:
 		var stone: bool = v.tasks.any(func(x): return x.pos == me.pos and not x.done and not x.holy)
 		var wax: Array = v.voices.filter(func(x): return x.skill == "Чутьё")
@@ -1793,6 +1837,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 				cam += Vector2({KEY_LEFT: Vector2i(-1, 0), KEY_RIGHT: Vector2i(1, 0), KEY_UP: Vector2i(0, -1), KEY_DOWN: Vector2i(0, 1)}[ev.keycode]) * C * 2
 			KEY_H:
 				_show_rules()
+			KEY_V:
+				_take_advice()
 			KEY_W:
 				_select("move")
 			KEY_T:
@@ -2068,6 +2114,14 @@ func _h(a: int, b: int) -> float:
 
 func _draw_board() -> void:
 	if tex.has("map"):
+		# за краем поля — та же местность зеркально и в темноте: экран не пустеет, когда герой у края
+		board.texture_repeat = CanvasItem.TEXTURE_REPEAT_MIRROR
+		var tw := float(tex.map.get_width())
+		board.draw_texture_rect_region(tex.map, Rect2(-MAPW, -MAPW, MAPW * 3, MAPW * 3), Rect2(-tw, -tw, tw * 3, tw * 3), Color(0.22, 0.23, 0.22))
+		for r in [Rect2(-MAPW, -MAPW, MAPW * 3, MAPW), Rect2(-MAPW, MAPW, MAPW * 3, MAPW), Rect2(-MAPW, 0, MAPW, MAPW), Rect2(MAPW, 0, MAPW, MAPW)]:
+			board.draw_rect(r, Color(COL.ink, 0.35))
+		for i in 6:                                   # мягкая кромка: темнота нарастает от края поля
+			board.draw_rect(Rect2(-i * C * 0.12, -i * C * 0.12, MAPW + i * C * 0.24, MAPW + i * C * 0.24), Color(COL.ink, 0.1), false, C * 0.12)
 		board.draw_texture_rect(tex.map, Rect2(0, 0, MAPW, MAPW), false)
 	else:
 		_draw_flat_map()
@@ -2130,6 +2184,12 @@ func _process(dt: float) -> void:
 		phase_key = key
 		phase_left = PHASE_TIME.get(m.phase, 20.0)
 		free_cam = false
+		advice = {}
+		if m.phase == Match.Phase.ORDERS and _pending().has(viewer) and m.players[viewer].role == Match.Role.SEEKER:
+			var arng := RandomNumberGenerator.new()
+			arng.seed = hash([m.seed_value, m.turn])
+			advice = Bots.seeker_order(m, viewer, arng, true)
+		_drama()
 		_banner()
 	if timer_on and not (modal.visible and modal_choices.get_child_count() == 0):
 		if _pending().has(viewer) or not m.pending_encounter(viewer).is_empty():
@@ -2139,8 +2199,10 @@ func _process(dt: float) -> void:
 				if not m.pending_encounter(viewer).is_empty():
 					_choose(Match.SEEKER_CHOICES[0] if m.players[viewer].role == Match.Role.SEEKER else Match.HIDER_CHOICES[0])
 				else:
-					_feed("Время вышло — ход отдан по текущему плану.", "⌛", COL.rust)
+					if action in ["snare", "decoy", "search", "trap"] and not order_extra.has(action):
+						action = "move"        # незавершённый приказ (клетка не выбрана) — отдаём только движение
 					_confirm()
+					_feed("Время вышло — ход отдан по текущему плану.", "⌛", COL.rust)
 			if Engine.get_process_frames() % 10 == 0:
 				_update_ui()
 	# фишки идут по клеткам пути
@@ -2465,11 +2527,25 @@ func _draw_top() -> void:
 				var d := Grid.dist(c, from)
 				if d <= reach_aim and m.grid.passable(c) and not (aim in ["snare", "trap"] and d == 0):
 					t.draw_rect(Rect2(Vector2(c) * C + Vector2(6, 6), Vector2(C - 12, C - 12)), Color(COL.trap if aim != "decoy" else COL.cold, pulse), false, 2.0)
+	if advice.has("move") and _pending().has(viewer) and target != advice.move:   # совет хода — призрачная метка
+		var ac := _center(advice.move)
+		var ap := 0.75 + 0.25 * sin(Time.get_ticks_msec() / 300.0)
+		t.draw_rect(Rect2(Vector2(advice.move) * C + Vector2(4, 4), Vector2(C - 8, C - 8)), Color(COL.ochre, 0.18 * ap))
+		for k in 16:
+			var a0 := TAU * k / 16.0
+			t.draw_arc(ac, C * 0.38, a0, a0 + TAU / 32.0, 4, Color(COL.ochre, ap), 3.5, true)
+		t.draw_string(font_ui, ac + Vector2(-30, 8), "совет V", HORIZONTAL_ALIGNMENT_CENTER, 60, 15, Color(COL.ochre.lightened(0.3), ap))
 	var z: Dictionary = v.zone
 	if z.radius < 20 or zone_disp < 20 * C:
 		t.draw_arc(_center(z.center), zone_disp, 0, TAU, 96, Color(COL.rust, 0.85), 2.5, true)
-	if z.next < z.radius and v.turn % Match.ROUND_LEN == 0:   # последний ход раунда — куда сожмётся
-		t.draw_arc(_center(z.center), (z.next + 0.5) * C, 0, TAU, 96, Color(COL.rust, 0.5), 1.5, true)
+	if z.next < z.radius and z.shrink_in > 0 and z.shrink_in <= Match.ZONE_WARN:   # объявленное сужение: будущий круг пунктиром
+		var nr: float = (z.next + 0.5) * C
+		var a := 0.55 + 0.3 * sin(Time.get_ticks_msec() / 260.0)
+		for k in 40:
+			var a0 := TAU * k / 40.0
+			t.draw_arc(_center(z.center), nr, a0, a0 + TAU / 80.0, 6, Color(COL.rust, a), 3.0, true)
+		var lp := _center(z.center) + Vector2(0, -nr - 14)
+		t.draw_string(font_ui, lp - Vector2(90, 0), "туман через %d" % z.shrink_in, HORIZONTAL_ALIGNMENT_CENTER, 180, 22, Color(COL.rust, 0.95))
 	if not me.caught and v.band != "":          # круг близости: теснее и горячее, когда соперник ближе
 		var bc: Color = BAND_COL[v.band]
 		var pulse := 1.0 if v.band != "рядом" else 0.65 + 0.35 * sin(Time.get_ticks_msec() / 160.0)

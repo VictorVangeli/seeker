@@ -17,9 +17,11 @@ const TRACK_MAX_AGE := 3
 const TRACK_SIGHT := 2
 const MAX_TURNS := 40      # предохранитель: партия кончается счётом, а не таймером; на 40-м ходу побеждает больший счёт, ничья — искателю
 const WIN_SCORE := 12      # гонка очков: первый набравший 12 побеждает (бот против бота ~50 % при HOLD 6)
-const PTS := {catch = 4, douse = 4, holy = 3, spirit = 1}   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
+const PTS := {catch = 3, douse = 4, holy = 3, spirit = 1, fog = 1}   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
 const ROUND_LEN := 3
-const ZONE_RADII := [99, 8, 7, 6, 5, 4]   # радиус зоны-круга в раундах 1..5 (карта 16×16)
+const ZONE_PLAN := [[1, 99], [8, 6], [14, 4], [20, 2]]   # акты: с какого хода круг тумана какого радиуса (карта 16×16)
+const RESPAWN := 2         # пойманный прятун через столько ходов возвращается из тумана у края круга — без свечи
+const ZONE_WARN := 3       # сужение объявляют за столько ходов: на карте виден будущий круг
 const RELOCATE := 1
 const TASKS_TO_WIN := 3     # столько камней нужно освятить
 const SEAL := 2            # потушенный камень столько ходов нельзя зажечь
@@ -158,10 +160,29 @@ func is_known(role: int, c: Vector2i) -> bool:
 	return reveal_all or known.get(role, {}).has(c)
 
 
-## Сколько ходов p идти до клетки (с рывком, если хватает сил).
+## Сколько ходов p идти до клетки: ход за ходом по пути, с рывком пока хватает сил (броды дороже шага).
 func eta(p: Dictionary, to: Vector2i) -> int:
-	var sp := speed(p, p.stamina >= SPRINT_COST)
-	return ceili(float(grid.travel(p.pos, to)) / maxi(1, sp))
+	if p.pos == to:
+		return 0
+	var route := grid.path(p.pos, to, 999)
+	if route.is_empty():
+		return 1 << 20
+	var st: int = p.stamina
+	var i := 1
+	var turns := 0
+	while i < route.size() and turns < 60:
+		turns += 1
+		var sprint := st >= SPRINT_COST
+		var budget := speed(p, sprint) if p.snared <= 0 or turns > p.snared else 0
+		var steps := 0
+		while i < route.size() and grid.cost(route[i]) <= budget:
+			budget -= grid.cost(route[i])
+			i += 1
+			steps += 1
+		if steps == 0:
+			sprint = false
+		st = st - SPRINT_COST if sprint else mini(STAMINA, st + (2 if steps == 0 else 1))
+	return turns
 
 
 ## Тайники: RELICS клеток из кандидатов (стога, бурелом, кроны) — по зерну партии.
@@ -192,19 +213,52 @@ func current_round() -> int:
 	return (turn - 1) / ROUND_LEN + 1
 
 
-func zone_radius(round_no := -1) -> int:
-	var r := current_round() if round_no < 0 else round_no
-	return ZONE_RADII[clampi(r - 1, 0, ZONE_RADII.size() - 1)]
+## Радиус круга тумана на ходу at (по умолчанию — сейчас).
+func zone_radius(at := -1) -> int:
+	var t := turn if at < 0 else at
+	var r := 99
+	for step in ZONE_PLAN:
+		if t >= step[0]:
+			r = step[1]
+	return r
+
+
+## Следующее сужение: {turn, radius} или {}.
+func zone_next() -> Dictionary:
+	for step in ZONE_PLAN:
+		if step[0] > turn:
+			return {turn = step[0], radius = step[1]}
+	return {}
+
+
+func zone_active() -> bool:
+	return zone_radius() < 50
 
 
 ## Зона — круг (M3).
-func in_zone(c: Vector2i) -> bool:
-	return Vector2(c - zone_center).length() <= zone_radius() + 0.5
+func in_zone(c: Vector2i, at := -1) -> bool:
+	return Vector2(c - zone_center).length() <= zone_radius(at) + 0.5
+
+
+## Центр круга: такой, чтобы в последнем круге был камень, а в среднем — несколько: туман сводит всех к камням.
+func place_zone() -> void:
+	var best := -1.0
+	for y in range(3, grid.h - 3):
+		for x in range(3, grid.w - 3):
+			var c := Vector2i(x, y)
+			var score := rng.randf()
+			for k in [[ZONE_PLAN[-1][1], 1, 10.0], [ZONE_PLAN[-2][1], 3, 3.0], [ZONE_PLAN[-3][1], 5, 1.0]]:
+				var n: int = tasks.filter(func(t): return Vector2(t.pos - c).length() <= k[0] + 0.5).size()
+				score += mini(n, k[1]) * k[2]
+			if score > best:
+				best = score
+				zone_center = c
 
 
 func lamp_radius(p: Dictionary) -> int:
 	var fog := -1 if weather == "туман" else 0
-	return maxi(1, LAMP_RADIUS + TIME[time_of_day].lamp + fog + p.lamp_bonus + (1 if p.oil_round == current_round() else 0) - dim())
+	var outside := 2 if zone_active() and not in_zone(p.pos) else 0      # в тумане за кругом фонарь почти не светит
+	return maxi(1, LAMP_RADIUS + TIME[time_of_day].lamp + fog + p.lamp_bonus + (1 if p.oil_round == current_round() else 0) - dim() - outside)
 
 
 ## Обряды гасят фонарь искателя: каждый освящённый камень −1 клетка света, каждый потушенный огонь возвращает 1.
@@ -468,6 +522,7 @@ func _encounter(s: Dictionary, h: Dictionary, e: Dictionary) -> void:
 	match r.result:
 		"caught":
 			h.caught = true
+			h.caught_turn = turn
 			score[Role.SEEKER] += PTS.catch
 			if h.relic > 0:                  # свеча падает на месте поимки — её можно подобрать
 				relics.append({pos = h.pos})
@@ -663,7 +718,7 @@ func _resolve_seekers() -> void:
 		var route := grid.path(s.pos, o.get("move", s.pos), sp)
 		if route.is_empty():
 			route = [s.pos]
-		# силок: шаг на него — стоп, в силке до конца следующего хода
+		# по пройденным клеткам, по порядку: силок — стоп и в силке до конца следующего хода; вплотную к прятуну — столкнулись, стоп
 		for i in range(1, route.size()):
 			var hit: Array = snares.filter(func(n): return n.pos == route[i])
 			if not hit.is_empty():
@@ -672,12 +727,11 @@ func _resolve_seekers() -> void:
 				s.snared = 2
 				events.append("%s попал в силок" % s.id)
 				break
-		var follow: int = s.follow
-		s.tracked = route.any(func(c): return tracks.any(func(t): return t.pos == c and turn - t.turn <= follow))
-		for i in range(1, route.size()):    # ход одновременный: прошёл вплотную к прятуну — столкнулись, остановился
 			if _active(Role.HIDER).any(func(h): return not h.hidden and Grid.dist(h.pos, route[i]) <= 1):
 				route = route.slice(0, i + 1)
 				break
+		var follow: int = s.follow
+		s.tracked = route.any(func(c): return tracks.any(func(t): return t.pos == c and turn - t.turn <= follow))
 		_stamina(s, route.size() - 1, sprint)
 		s.pos = route[-1]
 		if s.stunned > 0:
@@ -729,17 +783,31 @@ func _end_turn() -> void:
 	tracks = tracks.filter(func(t): return turn - t.turn < t.life)
 	for h in _active(Role.HIDER):
 		h.points += 1
-		if not in_zone(h.pos):
+		if zone_active() and not in_zone(h.pos):      # туман: виден всем, теряет силы, на второй ход пропадает
+			h.fog = h.get("fog", 0) + 1
 			h.hidden = false
+			h.stamina = maxi(0, h.stamina - 2)
 			alarms.append({pos = h.pos, turn = turn + 1, owner = "*", kind = "zone"})
+			if h.fog >= 2:                           # второй ход подряд за кругом — туман забирает (вернётся позже)
+				h.caught = true
+				h.caught_turn = turn
+				if h.relic > 0:
+					relics.append({pos = h.pos})
+					h.relic = 0
+				score[Role.SEEKER] += PTS.fog
+				events.append("туман забрал %s" % h.id)
+			else:
+				events.append("%s в тумане за кругом" % h.id)
+		else:
+			h.fog = 0
 	for s in _active(Role.SEEKER):
 		s.coins += 1
 	if _active(Role.HIDER).is_empty():
 		_finish(Role.SEEKER, "пойманы все прятуны")
-	elif score[Role.SEEKER] >= WIN_SCORE:
-		_finish(Role.SEEKER, "искатель набрал %d очков" % score[Role.SEEKER])
-	elif score[Role.HIDER] >= WIN_SCORE:
-		_finish(Role.HIDER, "прятуны набрали %d очков" % score[Role.HIDER])
+	elif maxi(score[Role.SEEKER], score[Role.HIDER]) >= WIN_SCORE and score[Role.SEEKER] != score[Role.HIDER]:
+		# дошли до цели — побеждает тот, кто впереди; равный счёт на финише — играют дальше до первого перевеса
+		var w := Role.SEEKER if score[Role.SEEKER] > score[Role.HIDER] else Role.HIDER
+		_finish(w, ("искатель набрал %d очков" if w == Role.SEEKER else "прятуны набрали %d очков") % score[w])
 	elif turn >= MAX_TURNS:
 		var sw: bool = score[Role.SEEKER] >= score[Role.HIDER]     # ничья — искателю: прятуны должны действовать
 		_finish(Role.SEEKER if sw else Role.HIDER, "%d-й ход, счёт %d : %d" % [MAX_TURNS, score[Role.SEEKER], score[Role.HIDER]])
@@ -747,6 +815,9 @@ func _end_turn() -> void:
 		var was := current_round()
 		turn += 1
 		phase = Phase.ORDERS
+		if zone_radius() != zone_radius(turn - 1):
+			events.append("туман сходится: круг %d" % zone_radius())
+		_respawn()
 		if weather == "гроза" and rng.randf() < 0.3:
 			flash = turn
 			events.append("молния осветила всю округу")
@@ -754,8 +825,35 @@ func _end_turn() -> void:
 			_new_round()
 
 
+## Пойманные прятуны возвращаются: в круге, как можно дальше от искателей. Игра идёт до счёта, а не до последнего прятуна.
+func _respawn() -> void:
+	for h in players.values():
+		if h.role != Role.HIDER or not h.caught or turn - h.get("caught_turn", turn) < RESPAWN:
+			continue
+		var best: Vector2i = h.pos
+		var bd := -1.0
+		for y in grid.h:
+			for x in grid.w:
+				var c := Vector2i(x, y)
+				if not grid.passable(c) or grid.get_cell(c) == Grid.Cell.FORD or not in_zone(c) or players.values().any(func(q): return not q.caught and q.pos == c):
+					continue
+				var d := 99.0
+				for s in _active(Role.SEEKER):
+					d = minf(d, Grid.dist(c, s.pos))
+				d += rng.randf()
+				if d > bd:
+					bd = d
+					best = c
+		h.caught = false
+		h.pos = best
+		h.fog = 0
+		h.hidden = false
+		h.stamina = STAMINA
+		events.append("%s вернулся из тумана" % h.id)
+
+
 func _new_round() -> void:
-	events.append("раунд %d: зона сужается до %d" % [current_round(), zone_radius()])
+	events.append("раунд %d" % current_round())
 	if rng.randf() < 0.3:
 		wind = Vector2i(-wind.y, wind.x)
 		events.append("ветер переменился: дует %s" % WIND_NAMES[wind])
@@ -854,7 +952,7 @@ func voices_for(id: String) -> Array:
 				var wrong: Array = DIRS.keys().filter(func(k): return k != truth)
 				dir = wrong[vr.randi() % wrong.size()]
 			var sure := right and best_k >= 0.6
-			var age: int = turn - best.turn
+			var age: int = maxi(0, turn - best.turn)     # следы этого хода помечены следующим
 			var when := "свежий" if age == 0 else ("оставлен ход назад" if age == 1 else "оставлен %d хода назад" % age)
 			out.append({skill = "Выслеживание", sure = sure, src = best.pos, age = age,
 				text = ("След %s — он %s. Уверен." if sure else "След %s… кажется, он %s.") % [when, DIRS[dir]]})
@@ -914,7 +1012,7 @@ func view_for(id: String) -> Dictionary:
 	var v := {
 		turn = turn, phase = phase, round = current_round(), time = time_of_day, mode = mode, weather = weather,
 		wind = wind, wind_name = WIND_NAMES[wind],
-		zone = {center = zone_center, radius = zone_radius(), next = zone_radius(current_round() + 1)},
+		zone = {center = zone_center, radius = zone_radius(), next = zone_next().get("radius", zone_radius()), shrink_in = zone_next().get("turn", turn) - turn},
 		me = me.duplicate(true), others = [], tracks = [], traps = [], snares = [], alarms = [], noises = [],
 		signals = [], decoys = [], crows = crows.filter(func(c): return c.turn == turn).map(func(c): return c.pos),
 		# обряд виден всем сквозь туман войны: камень и прогресс, но не кто его ведёт

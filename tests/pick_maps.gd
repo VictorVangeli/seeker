@@ -27,7 +27,8 @@ func _init() -> void:
 					continue
 				for p in m.players.values():
 					if not p.caught and not m.orders.has(p.id):
-						m.submit(p.id, Bots.hider_order(m, p.id, rng) if p.role == Match.Role.HIDER else Bots.seeker_order(m, p.id, rng))
+						if m.submit(p.id, Bots.hider_order(m, p.id, rng) if p.role == Match.Role.HIDER else Bots.seeker_order(m, p.id, rng)) != "":
+							m.submit(p.id, {})
 			sw += 1 if m.winner == Match.Role.SEEKER else 0
 		rows.append([k, 100.0 * sw / n])
 		print("карта %d: искатель %d%%" % [k, roundi(100.0 * sw / n)])

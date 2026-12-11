@@ -101,6 +101,7 @@ func t_phases() -> void:
 	var e := Match.new(field(), 1, "dusk", "team", "ясно")
 	e.add_player("S", Match.Role.SEEKER, Vector2i(0, 0))
 	e.add_player("H", Match.Role.HIDER, Vector2i(11, 11))
+	e.zone_center = Vector2i(11, 11)       # прятун в круге — туман его не заберёт
 	for i in Match.MAX_TURNS:
 		e.submit("H", {})
 		e.submit("S", {})
@@ -264,20 +265,33 @@ func pass_turn(m: Match) -> void:
 
 func t_zone() -> void:
 	var m := new_match()
-	ok(m.current_round() == 1 and m.zone_radius() == 99, "первый раунд — вся карта")
+	ok(m.current_round() == 1 and m.zone_radius() == 99, "первый акт — вся карта")
 	for i in Match.ROUND_LEN:
 		pass_turn(m)
-	ok(m.current_round() == 2 and m.zone_radius() == Match.ZONE_RADII[1], "после раунда зона сужается")
 	ok(m.players.H.relocate and m.speed(m.players.H) == 2 + Match.RELOCATE, "прятун получает перебежку в новом раунде")
 	ok(m.players.H.perk_choices.size() == 3 and m.players.S.perk_choices.size() == 3, "всем предложено 3 перка")
-	while m.current_round() < 4:
+	var z: Dictionary = m.view_for("H").zone
+	ok(z.shrink_in == Match.ZONE_PLAN[1][0] - m.turn and z.next == Match.ZONE_PLAN[1][1], "сужение объявлено заранее: через %d хода круг %d" % [z.shrink_in, z.next])
+	m.zone_center = Vector2i(6, 6)
+	m.set_tasks([Vector2i(11, 0), Vector2i(6, 7)])
+	m.tasks[0].done = true
+	m.tasks[0].lit = m.turn
+	while m.turn < Match.ZONE_PLAN[1][0]:
 		pass_turn(m)
-	var far := Vector2i(0, 11)   # центр зоны в 4..7, радиус 3 — угол всегда снаружи
+	ok(m.zone_radius() == Match.ZONE_PLAN[1][1] and m.events.has("туман сходится: круг %d" % Match.ZONE_PLAN[1][1]), "туман сходится по плану актов")
+	var far := Vector2i(0, 11)
 	m.players.H.pos = far
-	ok(not m.in_zone(far), "угол карты вне зоны в 4-м раунде")
+	m.players.S.pos = Vector2i(6, 6)
+	var lamp_in: int = m.lamp_radius(m.players.S)
+	m.players.S.pos = Vector2i(0, 0)
+	ok(m.lamp_radius(m.players.S) == maxi(1, lamp_in - 2), "искатель за кругом почти без света")
+	m.players.S.pos = Vector2i(6, 6)
 	pass_turn(m)
-	ok(m.view_for("S").alarms.has(far), "прятун вне зоны выдаёт себя искателю")
+	ok(m.view_for("S").alarms.has(far) and m.players.H.fog == 1, "прятун вне круга выдаёт себя искателю")
 	ok(not m.view_for("S").others.any(func(o): return o.id == "H"), "…но не становится видимой фигурой")
+	var sc: int = m.score[Match.Role.SEEKER]
+	pass_turn(m)
+	ok(m.players.H.caught and m.score[Match.Role.SEEKER] == sc + Match.PTS.fog, "второй ход за кругом — туман забрал, искателю +%d" % Match.PTS.fog)
 
 
 func t_tasks() -> void:
@@ -650,9 +664,36 @@ func t_proximity() -> void:
 
 
 func t_review() -> void:
+	var tie := new_match()
+	tie.score = {Match.Role.SEEKER: Match.WIN_SCORE, Match.Role.HIDER: Match.WIN_SCORE}
+	pass_turn(tie)
+	ok(tie.phase != Match.Phase.OVER, "12:12 на финише — играют дальше до перевеса")
+	tie.score[Match.Role.HIDER] += 1
+	pass_turn(tie)
+	ok(tie.phase == Match.Phase.OVER and tie.winner == Match.Role.HIDER, "…и побеждает тот, кто вышел вперёд")
+	var sn := new_match()
+	sn.players.S.pos = Vector2i(2, 8)
+	sn.players.H.pos = Vector2i(3, 7)
+	sn.snares.append({pos = Vector2i(4, 8), owner = "H"})
+	sn.submit("H", {move = Vector2i(3, 7)})
+	sn.submit("S", {move = Vector2i(4, 8)})
+	ok(sn.players.S.snared == 0 and sn.snares.size() == 1, "столкнулся до силка — в силок не попал, силок цел")
+	var sn2 := new_match()
+	sn2.players.S.pos = Vector2i(2, 8)
+	sn2.snares.append({pos = Vector2i(4, 8), owner = "H"})
+	sn2.submit("H", {})
+	sn2.submit("S", {move = Vector2i(4, 8)})
+	ok(sn2.players.S.snared > 0, "…а без встречи на пути силок срабатывает (контроль)")
+	var ford := new_match()
+	ford.grid.set_cell(Vector2i(1, 0), Grid.Cell.FORD)
+	ford.grid.set_cell(Vector2i(2, 0), Grid.Cell.FORD)
+	for y in range(1, ford.grid.h):
+		ford.grid.set_cell(Vector2i(1, y), Grid.Cell.WALL)
+	ford.players.S.stamina = Match.SPRINT_COST
+	ok(ford.eta(ford.players.S, Vector2i(3, 0)) == 4, "два брода подряд: сил на один рывок — прогноз не обещает 2 хода (%d)" % ford.eta(ford.players.S, Vector2i(3, 0)))
 	var m := new_match()
-	m.turn = 13
-	ok(Match.ZONE_RADII == [99, 8, 7, 6, 5, 4] and m.zone_radius() == 5, "зона 8 → 7 → 6 → 5 → 4: без таймера встречи неизбежны")
+	m.turn = 15
+	ok(m.zone_radius() == 4 and Match.ZONE_PLAN[-1][1] == 2, "круг тумана сходится актами до 2: без таймера встречи неизбежны")
 	# одна потеря духа за ход
 	var d := new_match(8)
 	d.add_player("H2", Match.Role.HIDER, Vector2i(5, 7))
@@ -769,7 +810,8 @@ func t_analysis() -> void:
 	ok(m.view_for("S").tasks.any(func(t): return t.pos == Vector2i(11, 10) and t.done), "горящий камень видят все")
 	# время пути до огня
 	var e: Dictionary = m.view_for("S").tasks.filter(func(t): return t.done)[0]
-	ok(e.eta == ceili(float(m.grid.travel(Vector2i(0, 0), Vector2i(11, 10))) / m.speed(m.players.S, true)) and e.eta > 0, "у огня видно, за сколько ходов дойти: %d" % e.eta)
+	var tr: float = m.grid.travel(Vector2i(0, 0), Vector2i(11, 10))
+	ok(e.eta >= ceili(tr / m.speed(m.players.S, true)) and e.eta <= ceili(tr / m.speed(m.players.S)), "у огня видно, за сколько ходов дойти с учётом сил: %d" % e.eta)
 	# победа тушением
 	var d := new_match()
 	d.set_tasks([Vector2i(10, 9), Vector2i(9, 10), Vector2i(11, 9)])
