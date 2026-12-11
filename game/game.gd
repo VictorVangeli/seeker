@@ -17,17 +17,18 @@ const MAP := [   # избы 4×3 и кроны деревьев крупнее �
 	"........TT..",
 	".####...TT..",
 	".####.......",
-	".####.~~~...",
+	".####.~~~.h.",
 	"......~~~.TT",
-	"TT....~~~.TT",
-	"TT..........",
+	"TTh...~~~.TT",
+	"TT........h.",
 	"......TT####",
 	"..rr..TT####",
 	"..rr....####",
-	".T..TT......",
-	"....TT......",
+	".T..TT..h...",
+	"..h.TT......",
 ]
-const TASKS := [Vector2i(11, 6), Vector2i(4, 0), Vector2i(7, 11), Vector2i(0, 7)]
+const TASKS := [Vector2i(11, 6), Vector2i(4, 0), Vector2i(7, 11), Vector2i(0, 7), Vector2i(9, 4)]
+const CELL_OF := {"#": Grid.Cell.WALL, "~": Grid.Cell.WALL, "T": Grid.Cell.COVER, "r": Grid.Cell.RISKY, "h": Grid.Cell.HIDE}
 const SHOPS := {Vector2i(3, 8): Match.Role.HIDER, Vector2i(2, 9): Match.Role.SEEKER}
 const SPAWN := {"S": Vector2i(6, 6), "H1": Vector2i(0, 0), "H2": Vector2i(10, 1), "H3": Vector2i(1, 10)}
 const IDS := ["S", "H1", "H2", "H3"]
@@ -51,6 +52,7 @@ const CELL_TEXT := {
 	Grid.Cell.COVER: "Деревья — укрытие: на этой клетке прятун не оставляет следов.",
 	Grid.Cell.RISKY: "Бурелом — рискованное место: прятун, закончивший здесь фазу, получает +1 монету и +1 очко. Следы видны как обычно.",
 	Grid.Cell.WALL: "Изба или болото — не пройти.",
+	Grid.Cell.HIDE: "Стог — прятун, приказавший «спрятаться», невидим даже в свете фонаря. Искатель может обыскать стог с соседней клетки.",
 }
 
 var m: Match
@@ -384,7 +386,7 @@ func new_match(seed_value: int, forced := "") -> void:
 	for y in 12:
 		for x in 12:
 			var ch: String = MAP[y][x]
-			g.set_cell(Vector2i(x, y), {"#": Grid.Cell.WALL, "~": Grid.Cell.WALL, "T": Grid.Cell.COVER, "r": Grid.Cell.RISKY}.get(ch, Grid.Cell.OPEN))
+			g.set_cell(Vector2i(x, y), CELL_OF.get(ch, Grid.Cell.OPEN))
 	m = Match.new(g, seed_value, time_of_day, game_mode)
 	rng.seed = seed_value
 	var seeker_kits: Array = Content.ROLES.keys().filter(func(k): return Content.ROLES[k].side == Content.SEEKER)

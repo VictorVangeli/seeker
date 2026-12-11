@@ -1,6 +1,7 @@
 extends RefCounted
-## Партия: фазы по ролям, раунды с сужением зоны, следы, ловушки, приманки, задачи, валюта и лавки,
-## роли и перки, голоса навыков, души и предательство, день/ночь, встречи с боем d20.
+## Партия по DESIGN.md (Q-решения и «Механики v2»): фазы по ролям, раунды с сужающейся зоной-кругом,
+## следы, капканы и силки, укрытия и обыск, выносливость и рывок, встреча-решение, дух искателя,
+## задачи, лавки, роли и перки, голоса навыков, ветер и запах, условия локации, души, предательство.
 ## Чистая логика без графики — её же будет крутить сервер. Клиент получает только view_for().
 
 const Grid := preload("res://core/grid.gd")
@@ -8,58 +9,77 @@ const Combat := preload("res://core/combat.gd")
 const Content := preload("res://core/content.gd")
 
 enum Role { SEEKER, HIDER }
-enum Phase { HIDERS, SEEKERS, OVER }
+enum Phase { HIDERS, SEEKERS, OVER, ENCOUNTER }
 
 const LAMP_RADIUS := 3      # круг фонаря в сумерки: внутри искатель видит всё
-const SENSE_BASE := 3       # «чутьё» прятуна: на каком расстоянии он чувствует искателя
-const TRACK_MAX_AGE := 3    # след живёт столько ходов
-const TRACK_SIGHT := 2      # насколько за кругом ещё видны свежие следы (в сумерки)
+const SENSE_BASE := 3       # «чутьё» прятуна: на каком расстоянии он видит искателя
+const TRACK_MAX_AGE := 3
+const TRACK_SIGHT := 2
 const MAX_TURNS := 12
-const ROUND_LEN := 3        # ходов в раунде; после раунда — сужение зоны и перки
-const ZONE_RADII := [99, 5, 4, 3]   # радиус зоны (по Чебышёву) в раундах 1..4
-const RELOCATE := 2         # доп. шаги прятуну в первый ход нового раунда
-const TASKS_TO_WIN := 3     # столько задач — и прятуны побеждают
-const BAND_NEAR := 2        # «рядом»
-const BAND_CLOSE := 5       # «близко», дальше — «далеко»
-const TIME := {             # время суток: круг, дальность следов, точность голосов
+const ROUND_LEN := 3
+const ZONE_RADII := [99, 6, 5, 4]   # радиус зоны-круга в раундах 1..4
+const RELOCATE := 2
+const TASKS_TO_WIN := 4
+const TASK_WORK := 2      # задача — столько ходов подряд на клетке; каждый ход работы слышно
+const BAND_NEAR := 2
+const BAND_CLOSE := 5
+const STAMINA := 6          # M6
+const SPRINT := 2           # +клеток и цена рывка
+const FLEE_COST := 2
+const SPIRIT := 3           # M8: дух искателя
+const SMELL := 6            # M9: дальность запаха
+const TIME := {
 	"day": {lamp = 1, sight = 1, voice = 0.1},
 	"dusk": {lamp = 0, sight = 0, voice = 0.0},
 	"night": {lamp = -1, sight = -1, voice = -0.2},
 }
+const WEATHERS := ["ясно", "туман", "дождь", "листва", "вороны"]
 const DIRS := {Vector2i(0, -1): "на севере", Vector2i(0, 1): "на юге", Vector2i(1, 0): "на востоке", Vector2i(-1, 0): "на западе"}
+const WIND_NAMES := {Vector2i(0, 1): "с севера", Vector2i(0, -1): "с юга", Vector2i(-1, 0): "с востока", Vector2i(1, 0): "с запада"}
 
 var grid: Grid
 var rng := RandomNumberGenerator.new()
 var seed_value := 1
-var mode := "team"          # "team" — общая победа прятунов; "ffa" — каждый за себя, есть предательство
+var mode := "team"
 var time_of_day := "dusk"
+var weather := "ясно"
+var wind := Vector2i(0, 1)  # куда дует (воздух движется по этому вектору)
 var turn := 1
 var phase := Phase.HIDERS
-var winner := -1            # Role или -1
-var winner_id := ""         # в режиме ffa — лучший выживший прятун
-var players := {}           # id -> словарь игрока, см. add_player
-var orders := {}            # id -> {move, trap?, buy?, use?, decoy?, betray?, on_found?}
+var winner := -1
+var winner_id := ""
+var win_reason := ""
+var players := {}
+var orders := {}
 var tracks: Array = []      # {pos, turn, owner, life}
-var traps: Array = []       # {pos, owner}
-var alarms: Array = []      # {pos, turn, owner, kind} — owner "*" значит «всем искателям»
-var decoys: Array = []      # {pos, turn, owner} — ложный шум
-var noises: Array = []      # {pos, turn} — примерное место выполненной задачи
-var signals: Array = []     # {pos, turn, owner} — знаки душ для живых прятунов
-var tasks: Array = []       # {pos, done}
-var shops := {}             # Vector2i -> Role
+var traps: Array = []       # капканы искателя {pos, owner}
+var snares: Array = []      # силки прятунов {pos, owner}
+var alarms: Array = []      # {pos, turn, owner, kind}; owner "*" — всем искателям
+var decoys: Array = []
+var noises: Array = []
+var signals: Array = []
+var rustles: Array = []     # шорох листвы {pos, turn}
+var crows: Array = []       # вороны {pos, turn} — видят все
+var tasks: Array = []
+var shops := {}
 var zone_center := Vector2i(6, 6)
 var tasks_done := 0
-var encounters: Array = []  # {turn, seeker, hider, tracked, ambushed, r} — для экрана встречи
-var events: Array = []      # события, для журнала и проверки детерминизма
+var live := {}              # id игроков-людей: встреча ждёт их выбора (Phase.ENCOUNTER)
+var enc_queue: Array = []   # встречи к разыгрыванию {seeker, hider, by_hider, from_hide, ambushed, choices}
+var enc_after := Phase.SEEKERS
+var encounters: Array = []  # разыгранные — для экрана встречи
+var events: Array = []
 
 
-func _init(g: Grid, seed_v := 1, time := "dusk", game_mode := "team") -> void:
+func _init(g: Grid, seed_v := 1, time := "dusk", game_mode := "team", weather_v := "") -> void:
 	grid = g
 	seed_value = seed_v
 	rng.seed = seed_v
 	time_of_day = time
 	mode = game_mode
 	zone_center = Vector2i(rng.randi_range(4, g.w - 5), rng.randi_range(4, g.h - 5))
+	wind = WIND_NAMES.keys()[rng.randi() % 4]
+	weather = weather_v if weather_v in WEATHERS else WEATHERS[rng.randi() % WEATHERS.size()]
 
 
 func add_player(id: String, role: int, pos: Vector2i, stats := {}) -> void:
@@ -70,9 +90,11 @@ func add_player(id: String, role: int, pos: Vector2i, stats := {}) -> void:
 		agility = stats.get("agility", 10), endurance = stats.get("endurance", 10),
 		sense = stats.get("sense", 0), stunned = 0, caught = false,
 		coins = stats.get("coins", 0), points = 0,
+		stamina = STAMINA, hidden = false, snared = 0, spirit = SPIRIT if role == Role.SEEKER else 0,
 		items = {
 			trap = (stats.get("traps", 2) + r.get("trap", 0)) if role == Role.SEEKER else 0,
 			decoy = (1 + r.get("decoy", 0)) if role == Role.HIDER else 0,
+			snare = 1 if role == Role.HIDER else 0,
 			oil = 0, cloak = 0, herb = 0,
 		},
 		lamp_bonus = 0, oil_round = 0, sight_bonus = r.get("track_sight", 0), voice_bonus = 0.0,
@@ -84,7 +106,7 @@ func add_player(id: String, role: int, pos: Vector2i, stats := {}) -> void:
 
 
 func set_tasks(cells: Array) -> void:
-	tasks = cells.map(func(c): return {pos = c, done = false})
+	tasks = cells.map(func(c): return {pos = c, done = false, work = 0, by = ""})
 
 
 func set_shop(pos: Vector2i, side: int) -> void:
@@ -100,21 +122,37 @@ func zone_radius(round_no := -1) -> int:
 	return ZONE_RADII[clampi(r - 1, 0, ZONE_RADII.size() - 1)]
 
 
+## Зона — круг (M3).
 func in_zone(c: Vector2i) -> bool:
-	return maxi(absi(c.x - zone_center.x), absi(c.y - zone_center.y)) <= zone_radius()
+	return Vector2(c - zone_center).length() <= zone_radius() + 0.5
 
 
 func lamp_radius(p: Dictionary) -> int:
-	return maxi(1, LAMP_RADIUS + TIME[time_of_day].lamp + p.lamp_bonus + (1 if p.oil_round == current_round() else 0))
+	var fog := -1 if weather == "туман" else 0
+	return maxi(1, LAMP_RADIUS + TIME[time_of_day].lamp + fog + p.lamp_bonus + (1 if p.oil_round == current_round() else 0))
+
+
+func sense_radius(p: Dictionary) -> int:
+	return maxi(1, SENSE_BASE + p.sense - (1 if weather == "туман" else 0))
 
 
 func track_sight(p: Dictionary) -> int:
 	return maxi(0, TRACK_SIGHT + TIME[time_of_day].sight + p.sight_bonus)
 
 
-func speed(p: Dictionary) -> int:
-	var s: int = 2 + (1 if p.endurance >= 12 else 0) + p.speed_bonus + (RELOCATE if p.relocate else 0)
+func base_speed(p: Dictionary) -> int:
+	return 2 + (1 if p.endurance >= 12 else 0) + p.speed_bonus + (RELOCATE if p.relocate else 0)
+
+
+func speed(p: Dictionary, sprint := false) -> int:
+	if p.snared > 0:
+		return 0
+	var s := base_speed(p) + (SPRINT if sprint else 0)
 	return maxi(1, s / 2) if p.stunned > 0 else s
+
+
+func vulnerable(s: Dictionary) -> bool:
+	return s.snared > 0 or s.stunned > 0
 
 
 func _active(role: int) -> Array:
@@ -127,11 +165,13 @@ func _phase_role() -> int:
 
 # ---------- приказы ----------
 
-## Приказ на текущую фазу. Возвращает "" или текст ошибки. Когда все активные игроки фазы
-## отдали приказы, фаза разыгрывается одновременно для всех.
+## Приказ на текущую фазу. "" или текст ошибки. Когда все активные игроки фазы отдали приказы,
+## фаза разыгрывается одновременно. Встреча с участием человека (live) ставит Phase.ENCOUNTER.
 func submit(id: String, order: Dictionary) -> String:
 	if phase == Phase.OVER:
 		return "партия окончена"
+	if phase == Phase.ENCOUNTER:
+		return "идёт встреча"
 	var p: Dictionary = players.get(id, {})
 	if p.is_empty():
 		return "нет такого игрока"
@@ -143,7 +183,7 @@ func submit(id: String, order: Dictionary) -> String:
 	if err != "":
 		return err
 	if not p.perk_choices.is_empty():
-		choose_perk(id, 0)    # не выбрал — берём первый
+		choose_perk(id, 0)
 	orders[id] = order
 	if _active(_phase_role()).all(func(q): return orders.has(q.id)):
 		_resolve_phase()
@@ -161,16 +201,35 @@ func _validate(p: Dictionary, o: Dictionary) -> String:
 			return "не хватает монет"
 	var bought: String = o.get("buy", "")
 	var has := func(item: String) -> bool: return p.items[item] > 0 or bought == item
-	var sp := speed(p)
+	var sprint: bool = o.get("sprint", false)
+	if sprint and p.stamina < SPRINT:
+		return "нет сил на рывок"
+	var sp := speed(p, sprint)
 	if o.get("use", "") == "herb" and has.call("herb") and p.stunned > 0:
-		sp = 2 + (1 if p.endurance >= 12 else 0) + p.speed_bonus
-	if grid.path(p.pos, o.get("move", p.pos), sp).is_empty():
-		return "клетка недостижима"
+		sp = base_speed(p) + (SPRINT if sprint else 0)
+	var to: Vector2i = o.get("move", p.pos)
+	if to != p.pos and grid.path(p.pos, to, sp).is_empty():
+		return "в силке — не сдвинуться" if p.snared > 0 else "клетка недостижима"
+	var actions := ["trap", "search", "snare"].filter(func(k): return o.has(k))
+	if actions.size() > 1:
+		return "за ход — одно действие: капкан, обыск или силок"
 	if o.has("trap"):
 		if p.role != Role.SEEKER or not has.call("trap"):
 			return "нет капканов"
-		if Grid.dist(p.pos, o.trap) > 1 or not grid.passable(o.trap):
+		if Grid.dist(to, o.trap) > 1 or not grid.passable(o.trap):
 			return "капкан можно поставить только рядом"
+	if o.has("search"):
+		if p.role != Role.SEEKER:
+			return "обыскивает только искатель"
+		if Grid.dist(to, o.search) > 1 or not grid.passable(o.search):
+			return "обыскать можно только соседнюю клетку"
+	if o.has("snare"):
+		if p.role != Role.HIDER or not has.call("snare"):
+			return "нет силков"
+		if Grid.dist(to, o.snare) > 1 or not grid.passable(o.snare) or o.snare == to:
+			return "силок ставится на соседнюю клетку"
+	if o.get("hide", false) and (p.role != Role.HIDER or grid.get_cell(to) != Grid.Cell.HIDE):
+		return "спрятаться можно только в стогу или кусте"
 	if o.has("use"):
 		if not Content.ITEMS.has(o.use) or Content.ITEMS[o.use].side != p.role or not has.call(o.use):
 			return "нечего использовать"
@@ -188,7 +247,6 @@ func _validate(p: Dictionary, o: Dictionary) -> String:
 	return ""
 
 
-## Знак души пойманного прятуна: виден живым прятунам до конца хода. Можно в любую фазу.
 func soul_signal(id: String, cell: Vector2i) -> String:
 	var p: Dictionary = players.get(id, {})
 	if p.is_empty() or p.role != Role.HIDER or not p.caught:
@@ -200,7 +258,6 @@ func soul_signal(id: String, cell: Vector2i) -> String:
 	return ""
 
 
-## Выбор перка из трёх, предложенных после раунда.
 func choose_perk(id: String, idx: int) -> String:
 	var p: Dictionary = players[id]
 	if idx < 0 or idx >= p.perk_choices.size():
@@ -224,16 +281,136 @@ func choose_perk(id: String, idx: int) -> String:
 	return ""
 
 
+# ---------- встреча-решение (M7) ----------
+
+const SEEKER_CHOICES := ["grab", "cutoff", "blind"]
+const HIDER_CHOICES := ["flee", "fight", "decoy"]
+
+
+## Текущая встреча, ждущая выбора этого игрока: {} если нет.
+func pending_encounter(id: String) -> Dictionary:
+	if phase != Phase.ENCOUNTER or enc_queue.is_empty():
+		return {}
+	var e: Dictionary = enc_queue[0]
+	if (e.seeker == id or e.hider == id) and not e.choices.has(id):
+		return e
+	return {}
+
+
+func choose(id: String, choice: String) -> String:
+	var e := pending_encounter(id)
+	if e.is_empty():
+		return "нет встречи"
+	var p: Dictionary = players[id]
+	var allowed: Array = SEEKER_CHOICES if p.role == Role.SEEKER else HIDER_CHOICES
+	if not allowed.has(choice):
+		return "нет такого действия"
+	if choice == "decoy" and p.items.decoy <= 0:
+		return "нет приманки"
+	e.choices[id] = choice
+	_run_encounters()
+	return ""
+
+
+func _default_choice(p: Dictionary) -> String:
+	var o: Dictionary = orders.get(p.id, {})
+	if p.role == Role.SEEKER:
+		var c: String = o.get("stance", p.get("stance", "grab"))
+		return c if SEEKER_CHOICES.has(c) else "grab"
+	var h: String = o.get("on_found", p.get("on_found", "flee"))
+	if h == "decoy" and p.items.decoy <= 0:
+		h = "flee"
+	return h if HIDER_CHOICES.has(h) else "flee"
+
+
+func _queue_encounter(s: Dictionary, h: Dictionary, by_hider: bool, from_hide := false, ambushed := false) -> void:
+	if enc_queue.any(func(e): return e.hider == h.id):
+		return
+	enc_queue.append({seeker = s.id, hider = h.id, by_hider = by_hider, from_hide = from_hide, ambushed = ambushed, choices = {}})
+
+
+## Разыгрывает очередь встреч; если нужен выбор человека — пауза в Phase.ENCOUNTER.
+func _run_encounters() -> void:
+	while not enc_queue.is_empty():
+		var e: Dictionary = enc_queue[0]
+		var s: Dictionary = players[e.seeker]
+		var h: Dictionary = players[e.hider]
+		if h.caught or s.caught or Grid.dist(s.pos, h.pos) > 1:
+			enc_queue.pop_front()
+			continue
+		for p in [s, h]:
+			if not e.choices.has(p.id) and not live.has(p.id):
+				e.choices[p.id] = _default_choice(p)
+		if not (e.choices.has(s.id) and e.choices.has(h.id)):
+			phase = Phase.ENCOUNTER
+			return
+		enc_queue.pop_front()
+		_encounter(s, h, e)
+		if phase == Phase.OVER:
+			enc_queue.clear()
+			return
+	phase = enc_after
+	if enc_after == Phase.HIDERS:     # встречи были в фазе искателей — ход окончен
+		_end_turn()
+	orders.clear()
+
+
+func _encounter(s: Dictionary, h: Dictionary, e: Dictionary) -> void:
+	var sc: String = e.choices[s.id]
+	var hc: String = e.choices[h.id]
+	var tired: bool = hc == "flee" and h.stamina < FLEE_COST
+	if hc == "flee" or (hc == "decoy" and sc == "cutoff"):
+		h.stamina = maxi(0, h.stamina - FLEE_COST)
+	if hc == "decoy":
+		h.items.decoy -= 1
+	var was_vulnerable: bool = vulnerable(s) or e.from_hide
+	var ctx := {tracked = s.get("tracked", false) and not e.by_hider, ambushed = e.ambushed, by_hider = e.by_hider, tired = tired}
+	var r := Combat.clash(rng, s, h, sc, hc, ctx)
+	r.vulnerable = was_vulnerable
+	encounters.append({turn = turn, seeker = s.id, hider = h.id, by_hider = e.by_hider, from_hide = e.from_hide, ambushed = e.ambushed,
+		tracked = ctx.tracked, tired = tired, r = r, s_stats = {agility = s.agility, strength = s.strength}, h_stats = {agility = h.agility, strength = h.strength}})
+	events.append("встреча %s и %s → %s %s" % [s.id, h.id, r.result, r])
+	h.hidden = false
+	match r.result:
+		"caught":
+			h.caught = true
+			s.strength += 1
+			s.coins += 3
+		"stunned":
+			s.stunned = 2
+			h.points += 2
+			if was_vulnerable:
+				s.spirit -= 1
+				h.points += 3
+				events.append("%s теряет дух (%d)" % [s.id, s.spirit])
+				if s.spirit <= 0:
+					_finish(Role.HIDER, "искатель стал жертвой")
+					return
+			_step_away(h, s)
+		"escaped":
+			_step_away(h, s)
+
+
+func _step_away(h: Dictionary, s: Dictionary) -> void:
+	var best: Vector2i = h.pos
+	for c in grid.reach(h.pos, 2):
+		if Grid.dist(c, s.pos) > Grid.dist(best, s.pos) and not players.values().any(func(q): return q.pos == c and q.id != h.id and not q.caught):
+			best = c
+	h.pos = best
+
+
 # ---------- разыгрывание ----------
 
 func _resolve_phase() -> void:
 	if phase == Phase.HIDERS:
 		_resolve_hiders()
-		phase = Phase.SEEKERS
+		if phase == Phase.OVER:
+			return
+		enc_after = Phase.SEEKERS
 	else:
 		_resolve_seekers()
-		_end_turn()
-	orders.clear()
+		enc_after = Phase.HIDERS
+	_run_encounters()
 
 
 func _shop_and_items(p: Dictionary, o: Dictionary) -> void:
@@ -253,23 +430,51 @@ func _shop_and_items(p: Dictionary, o: Dictionary) -> void:
 			p.oil_round = current_round()
 
 
+func _stamina(p: Dictionary, steps: int, sprint: bool) -> void:
+	if sprint:
+		p.stamina -= SPRINT
+	elif steps == 0:
+		p.stamina = mini(STAMINA, p.stamina + 2)
+	else:
+		p.stamina = mini(STAMINA, p.stamina + 1)
+
+
 func _resolve_hiders() -> void:
+	var seekers := _active(Role.SEEKER)
 	for h in _active(Role.HIDER):
 		var o: Dictionary = orders[h.id]
 		h.on_found = o.get("on_found", "flee")
+		var was_hidden: bool = h.hidden
 		_shop_and_items(h, o)
 		if o.has("decoy"):
 			h.items.decoy -= 1
 			decoys.append({pos = o.decoy, turn = turn, owner = h.id})
-		var route := grid.path(h.pos, o.get("move", h.pos), speed(h))
+		var sprint: bool = o.get("sprint", false)
+		var sp := speed(h, sprint)
+		if o.get("use", "") == "herb":
+			sp = base_speed(h) + (SPRINT if sprint else 0)
+		var route := grid.path(h.pos, o.get("move", h.pos), sp)
+		if route.is_empty():
+			route = [h.pos]
 		h.relocate = false
+		_stamina(h, route.size() - 1, sprint)
 		if h.cloak_turns > 0:
 			h.cloak_turns -= 1
 		else:
-			for c in route.slice(1):    # следы на каждой клетке пути, кроме стартовой; в укрытии следов нет
+			for c in route.slice(1):    # в укрытии следов нет; в дождь живут 2 хода
 				if grid.get_cell(c) != Grid.Cell.COVER:
-					tracks.append({pos = c, turn = turn, owner = h.id, life = h.track_life})
+					tracks.append({pos = c, turn = turn, owner = h.id, life = mini(h.track_life, 2) if weather == "дождь" else h.track_life})
 		h.pos = route[-1]
+		h.hidden = o.get("hide", false) and grid.get_cell(h.pos) == Grid.Cell.HIDE
+		if route.size() > 1 and was_hidden:
+			events.append("%s вышел из укрытия" % h.id)
+		if weather == "листва" and (route.size() > 2 or sprint):
+			rustles.append({pos = h.pos, turn = turn})
+		if weather == "вороны" and grid.get_cell(h.pos) == Grid.Cell.COVER and route.size() > 1:
+			crows.append({pos = h.pos, turn = turn})
+		if o.has("snare"):
+			h.items.snare -= 1
+			snares.append({pos = o.snare, owner = h.id})
 		for t in traps.duplicate():
 			var reach: int = players[t.owner].trap_reach if players.has(t.owner) else 0
 			if route.any(func(c): return Grid.dist(c, t.pos) <= reach):
@@ -280,15 +485,24 @@ func _resolve_hiders() -> void:
 				events.append("капкан %s сработал на %s" % [t.owner, h.id])
 		if h.stunned > 0:
 			h.stunned -= 1
-		# задачи и риск
 		for t in tasks:
-			if t.pos == h.pos and not t.done:
-				t.done = true
-				tasks_done += 1
-				h.coins += 2
-				h.points += 3
+			if t.done:
+				continue
+			if t.by == h.id and (t.pos != h.pos or h.hidden):
+				t.work = 0          # ушёл или спрятался — работа сброшена
+				t.by = ""
+			if t.pos == h.pos and not h.hidden:
+				t.by = h.id
+				t.work += 1
 				noises.append({pos = h.pos + Vector2i(rng.randi_range(-1, 1), rng.randi_range(-1, 1)), turn = turn})
-				events.append("%s выполнил задачу (%d из %d)" % [h.id, tasks_done, TASKS_TO_WIN])
+				if t.work >= TASK_WORK:
+					t.done = true
+					tasks_done += 1
+					h.coins += 2
+					h.points += 3
+					events.append("%s выполнил задачу (%d из %d)" % [h.id, tasks_done, TASKS_TO_WIN])
+				else:
+					events.append("%s взялся за задачу" % h.id)
 		if grid.get_cell(h.pos) == Grid.Cell.RISKY:
 			h.coins += 1
 			h.points += 1
@@ -297,68 +511,91 @@ func _resolve_hiders() -> void:
 			alarms.append({pos = ally.pos, turn = turn, owner = "*", kind = "betray"})
 			h.points += 2
 			events.append("%s выдал %s" % [h.id, ally.id])
+		# M8: нападение прятуна — вплотную к уязвимому искателю или из укрытия
+		if o.get("attack", false):
+			var done := false
+			for s in seekers:
+				if Grid.dist(s.pos, h.pos) <= 1 and (vulnerable(s) or was_hidden):
+					_queue_encounter(s, h, true, was_hidden and route.size() <= 2)
+					done = true
+					break
+			if not done:
+				events.append("%s хотел напасть, но некого" % h.id)
+	if tasks_done >= TASKS_TO_WIN:
+		_finish(Role.HIDER, "выполнено %d задачи" % TASKS_TO_WIN)
 
 
-# ponytail: искатели разыгрываются по очереди добавления, а не строго одновременно; хватает для 1 искателя, для нескольких — общий проход «движение всех → встречи»
+# ponytail: искатели разыгрываются по очереди добавления; для нескольких — общий проход «движение всех → встречи»
 func _resolve_seekers() -> void:
 	for s in _active(Role.SEEKER):
 		var o: Dictionary = orders[s.id]
+		s.stance = o.get("stance", "grab")
 		_shop_and_items(s, o)
 		if o.has("trap"):
 			traps.append({pos = o.trap, owner = s.id})
 			s.items.trap -= 1
-		# засада: прятуны, которые до хода не чуяли этого искателя
 		for h in _active(Role.HIDER):
-			h.ambushed = Grid.dist(h.pos, s.pos) > SENSE_BASE + h.sense
-		var route := grid.path(s.pos, o.get("move", s.pos), speed(s))
+			h.ambushed = Grid.dist(h.pos, s.pos) > sense_radius(h)
+		var sprint: bool = o.get("sprint", false)
+		var sp := speed(s, sprint)
+		if o.get("use", "") == "herb":
+			sp = base_speed(s)
+		var route := grid.path(s.pos, o.get("move", s.pos), sp)
+		if route.is_empty():
+			route = [s.pos]
+		# силок: шаг на него — стоп, в силке до конца следующего хода
+		for i in range(1, route.size()):
+			var hit: Array = snares.filter(func(n): return n.pos == route[i])
+			if not hit.is_empty():
+				snares.erase(hit[0])
+				route = route.slice(0, i + 1)
+				s.snared = 2
+				events.append("%s попал в силок" % s.id)
+				break
 		var follow: int = s.follow
-		s.tracked = route.any(func(c): return tracks.any(
-			func(t): return t.pos == c and turn - t.turn <= follow))
+		s.tracked = route.any(func(c): return tracks.any(func(t): return t.pos == c and turn - t.turn <= follow))
+		_stamina(s, route.size() - 1, sprint)
 		s.pos = route[-1]
 		if s.stunned > 0:
 			s.stunned -= 1
+		if s.snared > 0:
+			s.snared -= 1
+		# обыск (M5)
+		if o.has("search"):
+			var found := false
+			for h in _active(Role.HIDER):
+				if h.pos == o.search and h.hidden:
+					h.hidden = false
+					found = true
+					events.append("обыск: %s найден" % h.id)
+					_queue_encounter(s, h, false, false, true)
+			for n in snares.duplicate():
+				if n.pos == o.search:
+					snares.erase(n)
+					found = true
+					events.append("обыск: найден силок")
+			if not found:
+				events.append("обыск: пусто")
 		for h in _active(Role.HIDER):
-			if Grid.dist(h.pos, s.pos) <= 1:
-				_encounter(s, h)
-				if s.stunned > 0:
-					break
-
-
-func _encounter(s: Dictionary, h: Dictionary) -> void:
-	var r := Combat.resolve(rng, s, h)
-	encounters.append({turn = turn, seeker = s.id, hider = h.id, tracked = s.get("tracked", false), ambushed = h.get("ambushed", false), r = r,
-		s_stats = {agility = s.agility, strength = s.strength}, h_stats = {agility = h.agility, strength = h.strength}})
-	events.append("встреча %s и %s → %s %s" % [s.id, h.id, r.result, r])
-	match r.result:
-		"caught":
-			h.caught = true                 # становится душой
-			s.strength += 1                 # трофей искателя
-			s.coins += 3
-		"stunned":
-			s.stunned = 2
-			h.points += 2
-		"escaped":
-			var best: Vector2i = h.pos
-			for c in grid.reach(h.pos, 2):
-				if Grid.dist(c, s.pos) > Grid.dist(best, s.pos):
-					best = c
-			h.pos = best
+			if Grid.dist(h.pos, s.pos) <= 1 and not h.hidden:
+				_queue_encounter(s, h, false, false, h.ambushed)
 
 
 func _end_turn() -> void:
 	tracks = tracks.filter(func(t): return turn - t.turn < t.life)
 	for h in _active(Role.HIDER):
-		h.points += 1                       # дожил до конца хода
-		if not in_zone(h.pos):              # вне зоны — выдаёт себя
+		h.points += 1
+		if not in_zone(h.pos):
+			h.hidden = false
 			alarms.append({pos = h.pos, turn = turn + 1, owner = "*", kind = "zone"})
 	for s in _active(Role.SEEKER):
 		s.coins += 1
 	if _active(Role.HIDER).is_empty():
-		_finish(Role.SEEKER)
+		_finish(Role.SEEKER, "пойманы все прятуны")
 	elif tasks_done >= TASKS_TO_WIN:
-		_finish(Role.HIDER)
+		_finish(Role.HIDER, "выполнено %d задачи" % TASKS_TO_WIN)
 	elif turn >= MAX_TURNS:
-		_finish(Role.HIDER)
+		_finish(Role.SEEKER, "прятуны не успели выполнить задачи")
 	else:
 		var was := current_round()
 		turn += 1
@@ -369,6 +606,9 @@ func _end_turn() -> void:
 
 func _new_round() -> void:
 	events.append("раунд %d: зона сужается до %d" % [current_round(), zone_radius()])
+	if rng.randf() < 0.3:
+		wind = Vector2i(-wind.y, wind.x)
+		events.append("ветер переменился: дует %s" % WIND_NAMES[wind])
 	for p in players.values():
 		if p.caught:
 			continue
@@ -381,8 +621,9 @@ func _new_round() -> void:
 		p.perk_choices = picks
 
 
-func _finish(side: int) -> void:
+func _finish(side: int, reason: String) -> void:
 	winner = side
+	win_reason = reason
 	phase = Phase.OVER
 	if mode == "ffa" and side == Role.HIDER:
 		var best := -1
@@ -390,29 +631,32 @@ func _finish(side: int) -> void:
 			if h.points > best:
 				best = h.points
 				winner_id = h.id
-	events.append("конец партии: победили %s%s" % ["искатели" if side == Role.SEEKER else "прятуны", (" (%s)" % winner_id) if winner_id != "" else ""])
+	events.append("конец партии: победили %s — %s%s" % ["искатели" if side == Role.SEEKER else "прятуны", reason, (" (%s)" % winner_id) if winner_id != "" else ""])
 
 
 # ---------- что видит игрок ----------
 
-## Ступень круга-индикатора для искателя: "рядом" / "близко" / "далеко".
-func band(seeker_id: String) -> String:
-	var s: Dictionary = players[seeker_id]
-	var d := 1 << 30
-	for h in _active(Role.HIDER):
-		d = mini(d, Grid.dist(h.pos, s.pos))
+static func band_of(d: int) -> String:
 	if d <= BAND_NEAR:
 		return "рядом"
 	return "близко" if d <= BAND_CLOSE else "далеко"
 
 
-## Сила видимости следа для искателя: 0..1, гаснет с возрастом и с расстоянием за кругом.
+## Круг близости (M2): у искателя — до ближайшего прятуна (и спрятанного тоже), у прятуна — до искателя.
+func band(id: String) -> String:
+	var me: Dictionary = players[id]
+	var d := 1 << 30
+	for p in _active(Role.HIDER if me.role == Role.SEEKER else Role.SEEKER):
+		d = mini(d, Grid.dist(p.pos, me.pos))
+	return band_of(d)
+
+
 func track_strength(s: Dictionary, t: Dictionary) -> float:
 	var life: int = t.get("life", TRACK_MAX_AGE)
 	var age: int = turn - t.turn
 	if age >= life:
 		return 0.0
-	var sight := track_sight(s)
+	var sight := track_sight(s) + (1 if weather == "дождь" and age == 0 else 0)
 	var beyond: int = maxi(0, Grid.dist(t.pos, s.pos) - lamp_radius(s))
 	if beyond > sight:
 		return 0.0
@@ -426,8 +670,13 @@ static func direction(from: Vector2i, to: Vector2i) -> Vector2i:
 	return Vector2i(0, signi(d.y))
 
 
-## Голоса навыков. Правило честности: голос с sure=true всегда говорит правду;
-## неуверенный может ошибаться. Детерминированы по (зерно, ход, игрок) — view_for() чистая.
+## Запах идёт от src к dst, если dst по ветру от src (M9).
+func downwind(src: Vector2i, dst: Vector2i) -> bool:
+	var d := Vector2(dst - src)
+	return d.length() > 0.0 and d.normalized().dot(Vector2(wind)) >= 0.5 and Grid.dist(src, dst) <= SMELL
+
+
+## Голоса навыков. Правило честности: голос с sure=true всегда говорит правду.
 func voices_for(id: String) -> Array:
 	var me: Dictionary = players[id]
 	var vr := RandomNumberGenerator.new()
@@ -449,16 +698,29 @@ func voices_for(id: String) -> Array:
 			var sure := right and vr.randf() < acc
 			out.append({skill = "Выслеживание", sure = sure,
 				text = ("Он %s. Уверен." if sure else "Кажется, кто-то %s…") % DIRS[dir]})
+		for h in _active(Role.HIDER):
+			if downwind(h.pos, me.pos):
+				var close := Grid.dist(h.pos, me.pos) <= 4
+				out.append({skill = "Нюх", sure = close, text = ("Пахнет человеком %s. Близко." if close else "Ветер несёт запах %s…") % DIRS[direction(me.pos, h.pos)]})
+				break
 		for d in decoys.filter(func(x): return x.turn == turn):
 			out.append({skill = "Слух", sure = false, text = "Шорох %s… или показалось?" % DIRS[direction(me.pos, d.pos)]})
+		for r in rustles.filter(func(x): return x.turn == turn and Grid.dist(x.pos, me.pos) <= 7):
+			out.append({skill = "Слух", sure = false, text = "Сухая листва хрустнула %s." % DIRS[direction(me.pos, r.pos)]})
 	elif me.role == Role.HIDER and not me.caught:
-		var r: int = SENSE_BASE + me.sense
+		var r: int = sense_radius(me)
 		for s in _active(Role.SEEKER):
 			var d: int = Grid.dist(s.pos, me.pos)
 			if d <= r:
 				out.append({skill = "Страх", sure = true, text = "Шаги %s. Близко. Не дыши." % DIRS[direction(me.pos, s.pos)]})
 			elif d <= r + 2:
 				out.append({skill = "Страх", sure = false, text = "Будто бы фонарь %s…" % DIRS[direction(me.pos, s.pos)]})
+			if downwind(s.pos, me.pos):
+				out.append({skill = "Дым", sure = true, text = "Тянет дымом фонаря %s. Он с наветренной стороны — тебя не учует." % DIRS[direction(me.pos, s.pos)]})
+			elif downwind(me.pos, s.pos):
+				out.append({skill = "Нюх", sure = true, text = "Ветер дует от тебя к нему — он может учуять."})
+			if vulnerable(s) and d <= r:
+				out.append({skill = "Хитрость", sure = true, text = "Он %s — сейчас можно напасть." % ("в силке" if s.snared > 0 else "оглушён")})
 		if me.sense > 0:
 			for h in _active(Role.HIDER):
 				if h.id != id and Grid.dist(h.pos, me.pos) <= r:
@@ -468,42 +730,47 @@ func voices_for(id: String) -> Array:
 	return out
 
 
-## Туман войны: только то, что этот игрок вправе знать. Сервер шлёт клиенту это и ничего больше.
+## Туман войны: только то, что этот игрок вправе знать.
 func view_for(id: String) -> Dictionary:
 	var me: Dictionary = players[id]
 	var v := {
-		turn = turn, phase = phase, round = current_round(), time = time_of_day, mode = mode,
+		turn = turn, phase = phase, round = current_round(), time = time_of_day, mode = mode, weather = weather,
+		wind = wind, wind_name = WIND_NAMES[wind],
 		zone = {center = zone_center, radius = zone_radius(), next = zone_radius(current_round() + 1)},
-		me = me.duplicate(true), others = [], tracks = [], traps = [], alarms = [], noises = [],
-		signals = [], decoys = [], voices = voices_for(id), tasks = tasks.duplicate(true),
+		me = me.duplicate(true), others = [], tracks = [], traps = [], snares = [], alarms = [], noises = [],
+		signals = [], decoys = [], crows = crows.filter(func(c): return c.turn == turn).map(func(c): return c.pos),
+		voices = voices_for(id), tasks = tasks.duplicate(true),
 		tasks_done = tasks_done, tasks_to_win = TASKS_TO_WIN,
 		shops = shops.keys().filter(func(k): return shops[k] == me.role),
 		lamp = lamp_radius(me) if me.role == Role.SEEKER else 0,
-		winner = winner, winner_id = winner_id,
+		band = band(id) if not me.caught else "",
+		encounter = pending_encounter(id).duplicate(true),
+		winner = winner, winner_id = winner_id, win_reason = win_reason,
 	}
 	if me.role == Role.SEEKER:
-		v.band = band(id)
 		var lr := lamp_radius(me)
 		for p in players.values():
-			if p.id != id and (p.role == Role.SEEKER or Grid.dist(p.pos, me.pos) <= lr):
+			if p.id != id and (p.role == Role.SEEKER or (Grid.dist(p.pos, me.pos) <= lr and not p.hidden)):
 				v.others.append({id = p.id, role = p.role, pos = p.pos, caught = p.caught})
 		for t in tracks:
 			var k := track_strength(me, t)
 			if k > 0.0:
-				v.tracks.append({pos = t.pos, strength = k})   # без owner: чей след — не знает
+				v.tracks.append({pos = t.pos, strength = k})
 		for d in decoys.filter(func(x): return x.turn == turn and Grid.dist(x.pos, me.pos) <= lr + track_sight(me)):
-			v.tracks.append({pos = d.pos, strength = 0.9})     # приманка выглядит как свежий след
+			v.tracks.append({pos = d.pos, strength = 0.9})
 		v.traps = traps.filter(func(t): return t.owner == id).map(func(t): return t.pos)
 		v.alarms = alarms.filter(func(a): return (a.owner == id or a.owner == "*") and a.turn == turn).map(func(a): return a.pos)
-		v.noises = noises.filter(func(n): return n.turn == turn).map(func(n): return n.pos)
+		# шум задачи слышно на 7 клеток, по ветру — через всю карту
+		v.noises = noises.filter(func(n): return n.turn == turn and (Grid.dist(n.pos, me.pos) <= 7 or Vector2(me.pos - n.pos).normalized().dot(Vector2(wind)) >= 0.5)).map(func(n): return n.pos)
 	else:
-		var r: int = SENSE_BASE + me.sense
+		var r: int = sense_radius(me)
 		for p in players.values():
 			if p.id == id:
 				continue
 			var near: bool = Grid.dist(p.pos, me.pos) <= r
 			if (p.role == Role.SEEKER and (near or me.caught)) or (p.role == Role.HIDER and (me.sense > 0 and near or p.caught)):
-				v.others.append({id = p.id, role = p.role, pos = p.pos, caught = p.caught})
+				v.others.append({id = p.id, role = p.role, pos = p.pos, caught = p.caught, vulnerable = vulnerable(p) if p.role == Role.SEEKER else false})
 		v.signals = signals.filter(func(s): return s.turn == turn).map(func(s): return s.pos)
 		v.decoys = decoys.filter(func(d): return d.owner == id and d.turn == turn).map(func(d): return d.pos)
+		v.snares = snares.map(func(n): return n.pos)     # силки свои у всей команды
 	return v

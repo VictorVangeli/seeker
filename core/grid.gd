@@ -1,7 +1,7 @@
 extends RefCounted
 ## Сетка-локация: типы клеток, проходимость, достижимость за N шагов.
 
-enum Cell { OPEN, COVER, RISKY, WALL }
+enum Cell { OPEN, COVER, RISKY, WALL, HIDE }   # HIDE — стог или куст, где можно спрятаться
 
 var w: int
 var h: int

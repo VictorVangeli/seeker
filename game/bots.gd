@@ -1,5 +1,7 @@
 extends RefCounted
-## Простые боты. Видят мир только через view_for() — те же правила тумана войны, что у людей.
+## Боты. Видят мир только через view_for() — те же правила тумана войны, что у людей.
+## Прятун: задачи (единственный путь к победе), стога, рывок, силки, нападение на уязвимого.
+## Искатель: стережёт задачи, идёт на тревоги/шум/ворон/запах/следы, обыскивает стога, когда круг «рядом».
 
 const Grid := preload("res://core/grid.gd")
 const Match := preload("res://core/match.gd")
@@ -21,44 +23,77 @@ static func _shopping(v: Dictionary, order: Dictionary, wish: Array) -> void:
 			return
 
 
+static func _zone_ok(v: Dictionary, c: Vector2i) -> bool:
+	var z: Dictionary = v.zone
+	var r: int = z.next if v.turn % Match.ROUND_LEN == 0 else z.radius
+	return Vector2(c - z.center).length() <= r + 0.5
+
+
+## Решение прятуна на встрече (M7).
+static func hider_choice(m: Match, id: String, rng: RandomNumberGenerator) -> String:
+	var me: Dictionary = m.players[id]
+	var r := rng.randf()
+	if me.items.decoy > 0 and r < 0.35:
+		return "decoy"
+	if me.stamina < Match.FLEE_COST:
+		return "fight"
+	return "flee" if r < 0.35 + 0.65 * (0.4 + 0.05 * (me.agility - me.strength)) else "fight"
+
+
+static func seeker_choice(_m: Match, _id: String, rng: RandomNumberGenerator) -> String:
+	return ["grab", "cutoff", "blind"][rng.randi() % 3]
+
+
 static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dictionary:
 	_pick_perk(m, id, rng)
 	var me: Dictionary = m.players[id]
 	var v := m.view_for(id)
-	var threats: Array = v.others.filter(func(o): return o.role == Match.Role.SEEKER).map(func(o): return o.pos)
+	var seekers: Array = v.others.filter(func(o): return o.role == Match.Role.SEEKER and not o.caught)
+	var threats: Array = seekers.map(func(o): return o.pos)
 	var open_tasks: Array = v.tasks.filter(func(t): return not t.done).map(func(t): return t.pos)
-	var z: Dictionary = v.zone
+	var order := {on_found = hider_choice(m, id, rng)}
+	for o in seekers:     # хитрость: искатель в силке или оглушён — напасть
+		if o.vulnerable:
+			for c in m.grid.reach(me.pos, m.speed(me)):
+				if Grid.dist(c, o.pos) == 1:
+					return {move = c, attack = true, on_found = "fight"}
+	var danger: bool = not threats.is_empty() and Grid.dist(threats[0], me.pos) <= 3
+	var sprint: bool = danger and me.stamina >= Match.SPRINT + Match.FLEE_COST
 	var best: Vector2i = me.pos
 	var best_score := -INF
-	for c in m.grid.reach(me.pos, m.speed(me)):
-		var score := rng.randf()
-		if m.grid.get_cell(c) == Grid.Cell.COVER:
-			score += 2.0
-		if m.grid.get_cell(c) == Grid.Cell.RISKY and threats.is_empty():
-			score += 1.0
+	for c in m.grid.reach(me.pos, m.speed(me, sprint)):
+		var score := rng.randf() * 0.5
+		var cell := m.grid.get_cell(c)
 		for t in threats:
-			score += Grid.dist(c, t) * 1.5
-		if threats.is_empty():
+			score += minf(Grid.dist(c, t), 6) * 1.6
+		if not danger:
 			for t in open_tasks:
-				score += 3.0 / (1 + Grid.dist(c, t))
-			if c == me.pos:
-				score += 0.8
-		var zr: int = z.next if v.turn % Match.ROUND_LEN == 0 else z.radius
-		if maxi(absi(c.x - z.center.x), absi(c.y - z.center.y)) > zr:
-			score -= 4.0
+				score += 6.0 / (1 + Grid.dist(c, t))
+			if open_tasks.has(c):
+				score += 4.0
+		if cell == Grid.Cell.HIDE and (v.band == "рядом" or danger):
+			score += 5.0
+		if cell == Grid.Cell.COVER:
+			score += 1.0
+		if not _zone_ok(v, c):
+			score -= 6.0
 		if score > best_score:
 			best_score = score
 			best = c
-	var order := {move = best, on_found = "flee" if me.agility >= me.strength else "fight"}
-	if not threats.is_empty() and me.items.decoy > 0:
-		var away: Vector2i = me.pos + (me.pos - threats[0]).sign() * 2
-		for c in m.grid.reach(me.pos, me.decoy_reach):
-			if Grid.dist(c, threats[0]) > Grid.dist(me.pos, threats[0]) or c == away:
-				order.decoy = c
-				break
+	order.move = best
+	if sprint and m.grid.path(me.pos, best, m.speed(me)).is_empty():
+		order.sprint = true
+	if m.grid.get_cell(best) == Grid.Cell.HIDE and (v.band != "далеко" or danger):
+		order.hide = true
+	if me.items.snare > 0 and not threats.is_empty() and Grid.dist(threats[0], best) <= 4:
+		var toward := best + Match.direction(best, threats[0])
+		if m.grid.passable(toward) and toward != best:
+			order.snare = toward
 	if me.stunned > 0 and me.items.herb > 0:
 		order.use = "herb"
-	_shopping(v, order, ["cloak", "decoy", "herb"])
+	_shopping(v, order, ["snare", "cloak", "decoy", "herb"])
+	if order.get("buy", "") == "cloak":
+		order.use = "cloak"
 	return order
 
 
@@ -66,36 +101,67 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 	_pick_perk(m, id, rng)
 	var me: Dictionary = m.players[id]
 	var v := m.view_for(id)
+	var order := {stance = seeker_choice(m, id, rng)}
 	var goal = null
 	var seen: Array = v.others.filter(func(o): return o.role == Match.Role.HIDER and not o.caught)
 	if not seen.is_empty():
 		goal = seen[0].pos
 	elif not v.alarms.is_empty():
 		goal = v.alarms[0]
+	elif not v.crows.is_empty():
+		goal = v.crows[0]
 	elif not v.noises.is_empty():
 		goal = v.noises[0]
-	elif not v.tracks.is_empty():
+	else:
+		for x in v.voices:
+			if x.skill in ["Нюх", "Слух"] or (x.skill == "Выслеживание" and x.sure):
+				for d in Match.DIRS:
+					if x.text.contains(Match.DIRS[d]):
+						goal = me.pos + d * 4
+						break
+			if goal != null:
+				break
+	if goal == null and not v.tracks.is_empty():
 		var strongest: Dictionary = v.tracks[0]
 		for t in v.tracks:
 			if t.strength > strongest.strength:
 				strongest = t
 		goal = strongest.pos
-	else:
+	if goal == null:
 		var open_tasks: Array = v.tasks.filter(func(t): return not t.done)
-		if not open_tasks.is_empty() and rng.randf() < 0.5:
-			goal = open_tasks[rng.randi() % open_tasks.size()].pos
-	var cells := m.grid.reach(me.pos, m.speed(me)).keys()
+		if not open_tasks.is_empty():
+			goal = open_tasks[rng.randi() % open_tasks.size()].pos     # прятунам туда всё равно идти
+	var sprint: bool = goal != null and Grid.dist(goal, me.pos) > m.speed(me) and me.stamina >= Match.SPRINT + 2
+	var cells: Array = m.grid.reach(me.pos, m.speed(me, sprint)).keys()
+	if cells.is_empty():
+		cells = [me.pos]
 	var to: Vector2i = cells[rng.randi() % cells.size()]
 	if goal != null:
 		for c in cells:
 			if Grid.dist(c, goal) < Grid.dist(to, goal):
 				to = c
-	var order := {move = to}
-	if me.items.trap > 0 and rng.randf() < 0.3:
+	order.move = to
+	if sprint and m.grid.path(me.pos, to, m.speed(me)).is_empty():
+		order.sprint = true
+	if v.band == "рядом" and seen.is_empty():     # круг «рядом», а никого не видно — обыскать стог
+		var spots: Array = []
+		for c in m.grid.reach(me.pos, m.speed(me)):
+			for d in Grid.DIRS + [Vector2i.ZERO]:
+				var s: Vector2i = c + d
+				if m.grid.inside(s) and m.grid.get_cell(s) == Grid.Cell.HIDE:
+					spots.append([c, s])
+		if not spots.is_empty():
+			var pick: Array = spots[rng.randi() % spots.size()]
+			order.move = pick[0]
+			order.search = pick[1]
+			order.erase("sprint")
+	if not order.has("search") and me.items.trap > 0 and rng.randf() < 0.3:
 		for d in Grid.DIRS:
-			if m.grid.passable(me.pos + d):
-				order.trap = me.pos + d
+			if m.grid.passable(order.move + d):
+				order.trap = order.move + d
 				break
+	if me.stunned > 0 or me.snared > 0:
+		order.erase("sprint")
 	_shopping(v, order, ["trap", "oil"])
 	if order.get("buy", "") == "oil" or (me.items.oil > 0 and goal == null):
 		order.use = "oil"

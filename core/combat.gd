@@ -49,3 +49,36 @@ static func resolve(rng: RandomNumberGenerator, s: Dictionary, h: Dictionary) ->
 	out.fight = [sp, hp]
 	out.result = "caught" if sp > hp else "stunned"
 	return out
+
+
+## Встреча-решение (DESIGN M7): обе стороны выбрали действие тайно.
+## sc — искатель: "grab" | "cutoff" | "blind"; hc — прятун: "flee" | "fight" | "decoy".
+## ctx: {tracked, ambushed (прятун застигнут), by_hider (напал прятун), tired (выносливость < 2)}.
+## Возвращает {s_choice, h_choice, kind: "flee"|"fight"|"decoy", roll: [прятун, искатель], result}.
+static func clash(rng: RandomNumberGenerator, s: Dictionary, h: Dictionary, sc: String, hc: String, ctx := {}) -> Dictionary:
+	var out := {s_choice = sc, h_choice = hc, kind = hc}
+	if hc == "decoy" and sc != "cutoff":
+		out.result = "escaped"
+		out.roll = []
+		return out
+	if hc == "decoy":
+		out.kind = "flee"                          # путь отрезан — приманка не сработала, остаётся бежать
+	var s_adv: bool = ctx.get("tracked", false)
+	var s_dis := false
+	var h_adv: bool = ctx.get("by_hider", false)
+	var h_dis: bool = ctx.get("ambushed", false)
+	if out.kind == "flee":
+		h_dis = h_dis or sc == "cutoff" or ctx.get("tired", false)
+		h_adv = h_adv or sc == "blind"
+		var hf := d20(rng, mode_of(h_adv, h_dis)) + mod(h.agility)
+		var sf := d20(rng, mode_of(s_adv, s_dis)) + mod(s.agility)
+		out.roll = [hf, sf]
+		out.result = "escaped" if hf > sf else "caught"
+	else:
+		s_dis = s_dis or sc == "cutoff" or ctx.get("by_hider", false)
+		h_dis = h_dis or sc == "blind"
+		var hp := d20(rng, mode_of(h_adv, h_dis)) + mod(h.strength)
+		var sp := d20(rng, mode_of(s_adv, s_dis)) + mod(s.strength)
+		out.roll = [hp, sp]
+		out.result = "caught" if sp > hp else "stunned"
+	return out

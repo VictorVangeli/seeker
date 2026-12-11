@@ -20,6 +20,7 @@ const ITEMS := {
 	"decoy": {side = HIDER, price = 2, name = "Приманка", text = "ложный шум и ложный голос у искателя"},
 	"cloak": {side = HIDER, price = 3, name = "Плащ", text = "2 хода без следов"},
 	"herb": {side = HIDER, price = 1, name = "Трава", text = "снимает оглушение"},
+	"snare": {side = HIDER, price = 2, name = "Силок", text = "ставится рядом, невидим искателю: попавший стоит ход и уязвим"},
 }
 
 const PERKS := [

@@ -12,14 +12,16 @@ const Bots := preload("res://game/bots.gd")
 func _init() -> void:
 	var args := OS.get_cmdline_user_args()
 	var n := int(args[0]) if args.size() > 0 else 500
-	var st := {seeker_wins = 0, task_wins = 0, survive_wins = 0, encounters = 0, caught = 0, stunned = 0, escaped = 0,
-		fled = 0, fought = 0, s_init = 0, turns = 0, seen_turns = 0, seeker_turns = 0, band = {"рядом": 0, "близко": 0, "далеко": 0},
-		tasks = 0, alarms = 0, min_dist = 0.0, tracked = 0, ambushed = 0, zero_enc = 0, items_bought = 0}
+	var weather_only: String = args[1] if args.size() > 1 else ""
+	var st := {seeker_wins = 0, task_wins = 0, victim_wins = 0, encounters = 0, caught = 0, stunned = 0, escaped = 0,
+		by_hider = 0, spirit_lost = 0, searches = 0, search_hits = 0, snared = 0, sprints = 0, zero_enc = 0,
+		turns = 0, seen_turns = 0, seeker_turns = 0, band = {"рядом": 0, "близко": 0, "далеко": 0}, tasks = 0, items_bought = 0}
+	var by_w := {}
+	var choices := {}
 	for sd in n:
-		var m := _make(sd + 1)
+		var m := _make(sd + 1, weather_only)
 		var rng := RandomNumberGenerator.new()
 		rng.seed = sd + 1
-		var dsum := 0.0
 		while m.phase != Match.Phase.OVER:
 			var role := Match.Role.HIDER if m.phase == Match.Phase.HIDERS else Match.Role.SEEKER
 			for p in m.players.values():
@@ -30,60 +32,55 @@ func _init() -> void:
 						st.band[v.band] += 1
 						if v.others.any(func(o): return o.role == Match.Role.HIDER and not o.caught):
 							st.seen_turns += 1
-						var d := 99
-						for h in m.players.values():
-							if h.role == Match.Role.HIDER and not h.caught:
-								d = mini(d, Grid.dist(h.pos, p.pos))
-						dsum += d
 					var o := Bots.hider_order(m, p.id, rng) if role == Match.Role.HIDER else Bots.seeker_order(m, p.id, rng)
-					if o.has("buy"):
-						st.items_bought += 1
+					st.items_bought += 1 if o.has("buy") else 0
+					st.sprints += 1 if o.get("sprint", false) else 0
+					st.searches += 1 if o.has("search") else 0
 					if m.submit(p.id, o) != "":
 						m.submit(p.id, {})
 		st.turns += m.turn
-		st.min_dist += dsum / m.turn
 		st.tasks += m.tasks_done
-		st.alarms += m.alarms.filter(func(a): return a.get("kind", "") == "trap").size()
+		st.search_hits += m.events.filter(func(e): return e.begins_with("обыск:") and not e.ends_with("пусто")).size()
+		st.snared += m.events.filter(func(e): return e.ends_with("попал в силок")).size()
+		st.spirit_lost += m.events.filter(func(e): return e.contains("теряет дух")).size()
+		var w: Dictionary = by_w.get(m.weather, {n = 0, s = 0})
+		w.n += 1
 		if m.winner == Match.Role.SEEKER:
 			st.seeker_wins += 1
-		elif m.tasks_done >= Match.TASKS_TO_WIN:
-			st.task_wins += 1
+			w.s += 1
+		elif m.win_reason.contains("жертв"):
+			st.victim_wins += 1
 		else:
-			st.survive_wins += 1
+			st.task_wins += 1
+		by_w[m.weather] = w
 		if m.encounters.is_empty():
 			st.zero_enc += 1
 		for e in m.encounters:
 			st.encounters += 1
 			st[e.r.result] += 1
-			if e.r.has("flee"):
-				st.fled += 1
-			if e.r.has("fight"):
-				st.fought += 1
-			if e.r.initiative[0] > e.r.initiative[1]:
-				st.s_init += 1
-			if e.tracked:
-				st.tracked += 1
-			if e.ambushed:
-				st.ambushed += 1
+			st.by_hider += 1 if e.by_hider else 0
+			var k: String = "%s/%s" % [e.r.s_choice, e.r.h_choice]
+			choices[k] = choices.get(k, 0) + 1
 	var pc := func(a, b) -> String: return "%d%%" % roundi(100.0 * a / maxf(1, b))
-	print("ПАРТИЙ %d" % n)
-	print("победы: искатель %s · прятуны по задачам %s · прятуны дожили %s" % [pc.call(st.seeker_wins, n), pc.call(st.task_wins, n), pc.call(st.survive_wins, n)])
-	print("встреч за партию %.2f · партий без встреч %s" % [float(st.encounters) / n, pc.call(st.zero_enc, n)])
+	print("ПАРТИЙ %d%s" % [n, (" · условие " + weather_only) if weather_only else ""])
+	print("победы: искатель %s · прятуны задачами %s · искатель стал жертвой %s" % [pc.call(st.seeker_wins, n), pc.call(st.task_wins, n), pc.call(st.victim_wins, n)])
+	print("встреч за партию %.2f · партий без встреч %s · нападений прятунов %.2f · потерь духа %.2f" % [float(st.encounters) / n, pc.call(st.zero_enc, n), float(st.by_hider) / n, float(st.spirit_lost) / n])
 	print("исходы встреч: пойман %s · оглушён %s · сбежал %s" % [pc.call(st.caught, st.encounters), pc.call(st.stunned, st.encounters), pc.call(st.escaped, st.encounters)])
-	print("инициатива у искателя %s · по следу (преимущество) %s · засада на прятуна %s · дошло до боя %s" % [pc.call(st.s_init, st.encounters), pc.call(st.tracked, st.encounters), pc.call(st.ambushed, st.encounters), pc.call(st.fought, st.encounters)])
-	print("искатель видит прятуна в %s своих ходов · среднее расстояние до ближайшего %.1f кл." % [pc.call(st.seen_turns, st.seeker_turns), st.min_dist / n])
-	print("круг: рядом %s · близко %s · далеко %s" % [pc.call(st.band["рядом"], st.seeker_turns), pc.call(st.band["близко"], st.seeker_turns), pc.call(st.band["далеко"], st.seeker_turns)])
-	print("задач за партию %.2f · тревог капканов %.2f · покупок %.2f · средняя длина %.1f хода" % [float(st.tasks) / n, float(st.alarms) / n, float(st.items_bought) / n, float(st.turns) / n])
+	print("обысков %.2f (находок %.2f) · силков сработало %.2f · рывков %.2f за партию" % [float(st.searches) / n, float(st.search_hits) / n, float(st.snared) / n, float(st.sprints) / n])
+	print("искатель видит прятуна в %s ходов · круг: рядом %s · близко %s · далеко %s" % [pc.call(st.seen_turns, st.seeker_turns), pc.call(st.band["рядом"], st.seeker_turns), pc.call(st.band["близко"], st.seeker_turns), pc.call(st.band["далеко"], st.seeker_turns)])
+	print("задач за партию %.2f · покупок %.2f · средняя длина %.1f хода" % [float(st.tasks) / n, float(st.items_bought) / n, float(st.turns) / n])
+	print("искатель побеждает по условиям: %s" % ", ".join(by_w.keys().map(func(k): return "%s %s" % [k, pc.call(by_w[k].s, by_w[k].n)])))
+	print("выборы на встречах (искатель/прятун): %s" % JSON.stringify(choices))
 	quit()
 
 
-func _make(sd: int) -> Match:
+func _make(sd: int, weather := "") -> Match:
 	var g := Grid.new(12, 12)
 	for y in 12:
 		for x in 12:
 			var ch: String = Game.MAP[y][x]
-			g.set_cell(Vector2i(x, y), {"#": Grid.Cell.WALL, "~": Grid.Cell.WALL, "T": Grid.Cell.COVER, "r": Grid.Cell.RISKY}.get(ch, Grid.Cell.OPEN))
-	var m := Match.new(g, sd)
+			g.set_cell(Vector2i(x, y), Game.CELL_OF.get(ch, Grid.Cell.OPEN))
+	var m := Match.new(g, sd, "dusk", "team", weather)
 	var r := RandomNumberGenerator.new()
 	r.seed = sd
 	var sk: Array = Content.ROLES.keys().filter(func(k): return Content.ROLES[k].side == Content.SEEKER)
