@@ -9,7 +9,7 @@ const Combat := preload("res://core/combat.gd")
 const Content := preload("res://core/content.gd")
 
 enum Role { SEEKER, HIDER }
-enum Phase { HIDERS, SEEKERS, OVER, ENCOUNTER }
+enum Phase { ORDERS, OVER, ENCOUNTER }   # ход: все тайно отдают приказы → разыгрываются разом
 
 const LAMP_RADIUS := 3      # круг фонаря в сумерки: внутри искатель видит всё
 const SENSE_BASE := 3       # «чутьё» прятуна: на каком расстоянии он видит искателя
@@ -51,7 +51,7 @@ var time_of_day := "dusk"
 var weather := "ясно"
 var wind := Vector2i(0, 1)  # куда дует (воздух движется по этому вектору)
 var turn := 1
-var phase := Phase.HIDERS
+var phase := Phase.ORDERS
 var winner := -1
 var winner_id := ""
 var win_reason := ""
@@ -61,7 +61,7 @@ var tracks: Array = []      # {pos, turn, owner, life}
 var traps: Array = []       # капканы искателя {pos, owner}
 var snares: Array = []      # силки прятунов {pos, owner}
 var alarms: Array = []      # {pos, turn, owner, kind}; owner "*" — всем искателям
-var decoys: Array = []
+var decoys: Array = []      # метки событий {turn} — ход, в который их видят (следующий за розыгрышем)
 var noises: Array = []
 var signals: Array = []
 var rustles: Array = []     # шорох листвы {pos, turn}
@@ -78,7 +78,6 @@ var barks: Array = []       # {pos, turn, role} — кто разбудил со
 var flash := 0              # ход, в который молния осветила всё
 var live := {}              # id игроков-людей: встреча ждёт их выбора (Phase.ENCOUNTER)
 var enc_queue: Array = []   # встречи к разыгрыванию {seeker, hider, by_hider, from_hide, ambushed, choices}
-var enc_after := Phase.SEEKERS
 var encounters: Array = []  # разыгранные — для экрана встречи
 var events: Array = []
 
@@ -193,14 +192,10 @@ func _active(role: int) -> Array:
 	return players.values().filter(func(p): return p.role == role and not p.caught)
 
 
-func _phase_role() -> int:
-	return Role.HIDER if phase == Phase.HIDERS else Role.SEEKER
-
-
 # ---------- приказы ----------
 
-## Приказ на текущую фазу. "" или текст ошибки. Когда все активные игроки фазы отдали приказы,
-## фаза разыгрывается одновременно. Встреча с участием человека (live) ставит Phase.ENCOUNTER.
+## Приказ на ход. "" или текст ошибки. Все отдают приказы тайно и одновременно; когда приказы есть
+## у всех, ход разыгрывается: движение прятунов, движение искателя, встречи, итоги. Встреча с участием человека (live) ставит Phase.ENCOUNTER.
 func submit(id: String, order: Dictionary) -> String:
 	if phase == Phase.OVER:
 		return "партия окончена"
@@ -211,16 +206,14 @@ func submit(id: String, order: Dictionary) -> String:
 		return "нет такого игрока"
 	if p.caught:
 		return "игрок пойман"
-	if p.role != _phase_role():
-		return "сейчас не ваша фаза"
 	var err := _validate(p, order)
 	if err != "":
 		return err
 	if not p.perk_choices.is_empty():
 		choose_perk(id, 0)
 	orders[id] = order
-	if _active(_phase_role()).all(func(q): return orders.has(q.id)):
-		_resolve_phase()
+	if players.values().all(func(q): return q.caught or orders.has(q.id)):
+		_resolve_turn()
 	return ""
 
 
@@ -380,7 +373,8 @@ func _default_choice(p: Dictionary) -> String:
 func _queue_encounter(s: Dictionary, h: Dictionary, by_hider: bool, from_hide := false, ambushed := false) -> void:
 	if enc_queue.any(func(e): return e.hider == h.id):
 		return
-	enc_queue.append({seeker = s.id, hider = h.id, by_hider = by_hider, from_hide = from_hide, ambushed = ambushed, choices = {}})
+	enc_queue.append({seeker = s.id, hider = h.id, by_hider = by_hider, from_hide = from_hide, ambushed = ambushed, choices = {},
+		vulnerable = vulnerable(s) or from_hide})   # уязвимость — на момент нападения, до хода искателя
 
 
 ## Разыгрывает очередь встреч; если нужен выбор человека — пауза в Phase.ENCOUNTER.
@@ -403,10 +397,9 @@ func _run_encounters() -> void:
 		if phase == Phase.OVER:
 			enc_queue.clear()
 			return
-	phase = enc_after
-	if enc_after == Phase.HIDERS:     # встречи были в фазе искателей — ход окончен
-		_end_turn()
+	phase = Phase.ORDERS
 	orders.clear()
+	_end_turn()
 
 
 func _encounter(s: Dictionary, h: Dictionary, e: Dictionary) -> void:
@@ -417,7 +410,7 @@ func _encounter(s: Dictionary, h: Dictionary, e: Dictionary) -> void:
 		h.stamina = maxi(0, h.stamina - FLEE_COST)
 	if hc == "decoy":
 		h.items.decoy -= 1
-	var was_vulnerable: bool = vulnerable(s) or e.from_hide
+	var was_vulnerable: bool = e.vulnerable
 	var ctx := {tracked = s.get("tracked", false) and not e.by_hider, ambushed = e.ambushed, by_hider = e.by_hider, tired = tired}
 	var r := Combat.clash(rng, s, h, sc, hc, ctx)
 	r.vulnerable = was_vulnerable
@@ -459,15 +452,11 @@ func _step_away(h: Dictionary, s: Dictionary) -> void:
 
 # ---------- разыгрывание ----------
 
-func _resolve_phase() -> void:
-	if phase == Phase.HIDERS:
-		_resolve_hiders()
-		if phase == Phase.OVER:
-			return
-		enc_after = Phase.SEEKERS
-	else:
-		_resolve_seekers()
-		enc_after = Phase.HIDERS
+func _resolve_turn() -> void:
+	_resolve_hiders()
+	if phase == Phase.OVER:
+		return
+	_resolve_seekers()
 	_run_encounters()
 
 
@@ -506,7 +495,7 @@ func _resolve_hiders() -> void:
 		_shop_and_items(h, o)
 		if o.has("decoy"):
 			h.items.decoy -= 1
-			decoys.append({pos = o.decoy, turn = turn, owner = h.id})
+			decoys.append({pos = o.decoy, turn = turn + 1, owner = h.id})
 		var sprint: bool = o.get("sprint", false)
 		var sp := speed(h, sprint)
 		if o.get("use", "") == "herb":
@@ -521,15 +510,15 @@ func _resolve_hiders() -> void:
 		else:
 			for c in route.slice(1):    # в укрытии следов нет; в дождь живут 2 хода
 				if grid.get_cell(c) != Grid.Cell.COVER and grid.get_cell(c) != Grid.Cell.FORD:
-					tracks.append({pos = c, turn = turn, owner = h.id, life = mini(h.track_life, 2) if weather == "дождь" else h.track_life})
+					tracks.append({pos = c, turn = turn + 1, owner = h.id, life = mini(h.track_life, 2) if weather == "дождь" else h.track_life})
 		h.pos = route[-1]
 		h.hidden = o.get("hide", false) and grid.get_cell(h.pos) == Grid.Cell.HIDE
 		if route.size() > 1 and was_hidden:
 			events.append("%s вышел из укрытия" % h.id)
 		if weather == "листва" and (route.size() > 2 or sprint):
-			rustles.append({pos = h.pos, turn = turn})
+			rustles.append({pos = h.pos, turn = turn + 1})
 		if weather == "вороны" and grid.get_cell(h.pos) == Grid.Cell.COVER and route.size() > 1:
-			crows.append({pos = h.pos, turn = turn})
+			crows.append({pos = h.pos, turn = turn + 1})
 		if o.get("dig", false):
 			var hit: Array = relics.filter(func(x): return x.pos == h.pos)
 			if hit.is_empty():
@@ -546,7 +535,7 @@ func _resolve_hiders() -> void:
 			var reach: int = players[t.owner].trap_reach if players.has(t.owner) else 0
 			if route.any(func(c): return Grid.dist(c, t.pos) <= reach):
 				traps.erase(t)
-				alarms.append({pos = h.pos, turn = turn, owner = t.owner, kind = "trap"})
+				alarms.append({pos = h.pos, turn = turn + 1, owner = t.owner, kind = "trap"})
 				if players.has(t.owner):
 					players[t.owner].coins += 1
 				events.append("капкан %s сработал на %s" % [t.owner, h.id])
@@ -562,7 +551,7 @@ func _resolve_hiders() -> void:
 			if ritual:
 				t.by = h.id
 				t.work += 1
-				noises.append({pos = h.pos + Vector2i(rng.randi_range(-1, 1), rng.randi_range(-1, 1)), turn = turn})
+				noises.append({pos = h.pos + Vector2i(rng.randi_range(-1, 1), rng.randi_range(-1, 1)), turn = turn + 1})
 				if t.work >= TASK_WORK:
 					t.done = true
 					t.lit = turn
@@ -579,7 +568,7 @@ func _resolve_hiders() -> void:
 			h.points += 1
 		if o.has("betray"):
 			var ally: Dictionary = players[o.betray]
-			alarms.append({pos = ally.pos, turn = turn, owner = "*", kind = "betray"})
+			alarms.append({pos = ally.pos, turn = turn + 1, owner = "*", kind = "betray"})
 			h.points += 2
 			events.append("%s выдал %s" % [h.id, ally.id])
 		# M8: нападение прятуна — вплотную к уязвимому искателю или из укрытия
@@ -634,6 +623,10 @@ func _resolve_seekers() -> void:
 				break
 		var follow: int = s.follow
 		s.tracked = route.any(func(c): return tracks.any(func(t): return t.pos == c and turn - t.turn <= follow))
+		for i in range(1, route.size()):    # ход одновременный: прошёл вплотную к прятуну — столкнулись, остановился
+			if _active(Role.HIDER).any(func(h): return not h.hidden and Grid.dist(h.pos, route[i]) <= 1):
+				route = route.slice(0, i + 1)
+				break
 		_stamina(s, route.size() - 1, sprint)
 		s.pos = route[-1]
 		if s.stunned > 0:
@@ -695,7 +688,7 @@ func _end_turn() -> void:
 	else:
 		var was := current_round()
 		turn += 1
-		phase = Phase.HIDERS
+		phase = Phase.ORDERS
 		if weather == "гроза" and rng.randf() < 0.3:
 			flash = turn
 			events.append("молния осветила всю округу")

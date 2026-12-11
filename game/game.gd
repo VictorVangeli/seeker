@@ -84,7 +84,7 @@ var flash_seen := 0
 var crow_t := {}                  # клетка -> время взлёта ворон
 var banner: Label
 var flash_rect: ColorRect
-const PHASE_TIME := {0: 25.0, 1: 20.0, 3: 12.0}   # прятуны, искатель, встреча
+const PHASE_TIME := {Match.Phase.ORDERS: 30.0, Match.Phase.ENCOUNTER: 12.0}   # приказы (все разом), встреча
 const ACTS := {
 	"move": {name = "Идти", key = "W", side = -1, text = "Просто перейти на выбранную клетку (или остаться). Кликните клетку в подсвеченной зоне."},
 	"dig": {name = "Искать свечу", key = "G", side = 1, text = "Обшарить тайник на клетке, куда идёте (стог, бурелом, под кроной). Свеча нужна для обряда. «Чутьё» подскажет, где пахнет воском."},
@@ -418,7 +418,7 @@ func _build_ui() -> void:
 	ui.sprint = _button(mods, "Рывок (Q)", func(): _toggle("sprint"), "Ещё +%d клетка за ход ценой %d выносливости. Стоять — +2 выносливости, идти — +1. Кроны и бурелом стоят 2 шага, брод — 3." % [Match.SPRINT, Match.SPRINT_COST])
 	ui.use = _button(mods, "Предмет (U)", func(): _cycle_use(m.players[viewer]); _redraw(), "")
 	ui.betray = _button(mods, "Выдать (X)", func(): _cycle_betray(m.players[viewer]); _redraw(), "Только в режиме «каждый за себя»: искатель увидит, где стоит выбранный товарищ, а вы получите 2 очка.")
-	ui.go = _button(av, "Сделать ход ⏎", _confirm, "Отдать приказ. Все прятуны ходят одновременно и тайно, потом ходит искатель, потом — итоги хода.")
+	ui.go = _button(av, "Сделать ход ⏎", _confirm, "Отдать приказ. Все игроки отдают приказы тайно и одновременно; когда приказы есть у всех — ход разыгрывается разом.")
 	ui.go.add_theme_color_override("font_color", COL.ink)
 	ui.go.add_theme_color_override("font_hover_color", COL.ink)
 	ui.go.add_theme_stylebox_override("normal", _box(COL.ochre, COL.ochre, 8))
@@ -633,7 +633,7 @@ func _advance() -> void:
 			if m.phase == Match.Phase.ENCOUNTER:
 				break
 			continue
-		if m.players[viewer].caught and human.has(viewer) and m.phase == Match.Phase.HIDERS and soul_seen < m.turn and m.turn >= stop_turn:
+		if m.players[viewer].caught and human.has(viewer) and m.phase == Match.Phase.ORDERS and soul_seen < m.turn and m.turn >= stop_turn:
 			soul_seen = m.turn       # душа смотрит ход и может подать знак, «Дальше» — следующий
 			break
 		var pending := _pending()
@@ -661,10 +661,11 @@ func _advance() -> void:
 
 
 func _pending() -> Array:
-	if m.phase != Match.Phase.HIDERS and m.phase != Match.Phase.SEEKERS:
+	if m.phase != Match.Phase.ORDERS:
 		return []
-	var role := Match.Role.HIDER if m.phase == Match.Phase.HIDERS else Match.Role.SEEKER
-	return m.players.values().filter(func(p): return p.role == role and not p.caught and not m.orders.has(p.id)).map(func(p): return p.id)
+	var ids: Array = m.players.values().filter(func(p): return not p.caught and not m.orders.has(p.id)).map(func(p): return p.id)
+	ids.sort_custom(func(a, b): return not human.get(a, false) and human.get(b, false))   # боты — первыми, человек — последним
+	return ids
 
 
 func _collect(before: int) -> void:
@@ -847,15 +848,16 @@ func _rules_text() -> String:
 	if me.role == Match.Role.SEEKER:
 		t = "[font_size=22]Вы — искатель «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [kit.name, kit.text]
 		t += "[b]Цель:[/b] не дать прятунам освятить %d камня до конца %d-го хода — поймайте всех или дождитесь конца. Зажжённый камень горит %d хода, и его огонь виден сквозь туман: успейте дойти и потушить (E). Потушенный %d хода не зажечь. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы стали жертвой.\n\n" % [Match.TASKS_TO_WIN, Match.MAX_TURNS, Match.HOLD, Match.SEAL, Match.SPIRIT]
-		t += "[b]Ход:[/b] сначала прячутся прятуны, потом вы. Кликните клетку в подсвеченной зоне, затем «Сделать ход». Рывок (Q) — дальше, но тратит выносливость.\n\n"
+		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом: прятуны не знают, куда пойдёте вы, вы — куда они. Кликните клетку в подсвеченной зоне, затем «Сделать ход». Рывок (Q) — дальше, но тратит выносливость.\n\n"
 		t += "[b]Что вы видите:[/b] всё в свете фонаря, кроме спрятанных в стогах. [b]Круг близости[/b] вокруг вас: широкий синий — прятуны далеко, жёлтый — близко (3–5 клеток), тесный красный — рядом (1–2). Круг «рядом», а в свете никого — обыщите стог (F).\n\n"
 		t += "[b]Улики:[/b] шум обряда (кольца), тревоги капканов, вороны, следы. «Выслеживание» читает только видимый след, «Нюх» — запах по ветру. Жёлтый голос уверен и не лжёт.\n\n"
-		t += "[b]Встреча:[/b] закончите ход рядом с прятуном — оба тайно выбираете действие, затем d20. Каждые 3 хода зона-круг сужается."
+		t += "[b]Встреча:[/b] закончите ход рядом с прятуном или пройдите вплотную — оба тайно выбираете действие, затем d20. Каждые 3 хода зона-круг сужается."
 	else:
 		t = "[font_size=22]Вы — прятун %s «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [viewer, kit.name, kit.text]
 		t += "[b]Цель:[/b] вместе освятить %d камня (белые ромбы) до конца %d-го хода. Просто дожить мало.\n\n" % [Match.TASKS_TO_WIN, Match.MAX_TURNS]
 		t += "[b]Свеча:[/b] без неё обряд не начать. Свечи спрятаны в тайниках — стогах, буреломе, под кронами. Встаньте туда и «Искать свечу» (G). «Чутьё» подсказывает, где пахнет воском; пустые тайники отмечаются. Пойманный роняет свечу.\n\n"
 		t += "[b]Обряд:[/b] со свечой у камня — «Обряд» (E). Камень загорится и будет гореть %d хода: огонь виден искателю сквозь туман, и он может его потушить. Догорел — камень освящён навсегда. Отвлекайте искателя от горящих камней.\n\n" % Match.HOLD
+		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом. Искатель не знает, куда вы пойдёте, — но и вы не знаете, куда он.\n\n"
 		t += "[b]Прятаться:[/b] в стогу «Спрятаться» (Z) — невидимы даже в свете фонаря, но искатель может обыскать стог. В деревьях следов нет.\n\n"
 		t += "[b]Страх[/b] — ваш круг близости: чем ближе искатель, тем теснее и краснее. «Дым» значит, что вы с подветренной стороны и он вас не учует.\n\n"
 		t += "[b]Охота хитростью:[/b] силок (N) на соседнюю клетку — искатель его не видит. Попавший в силок или оглушённый уязвим: «Напасть» (A); победа в драке отнимает у него дух. Дух 0 — победа прятунов.\n\n"
@@ -1125,11 +1127,11 @@ func _update_ui() -> void:
 
 	# полоса фаз: ход = прятуны (все разом, тайно) → искатель → итоги
 	var ph := m.phase
-	var steps := [["Прятуны", Match.Phase.HIDERS], ["Искатель", Match.Phase.SEEKERS], ["Итоги", -1]]
+	var steps := [["Приказы — тайно, все разом", Match.Phase.ORDERS], ["Итоги", -1]]
 	var strip := "[font_size=12][color=#9a9078]ХОД %d ·[/color][/font_size] " % v.turn
 	for i in steps.size():
 		var on: bool = steps[i][1] == ph or (steps[i][1] == -1 and ph == Match.Phase.ENCOUNTER)
-		var mine_step: bool = steps[i][1] == me.role
+		var mine_step: bool = steps[i][1] == Match.Phase.ORDERS
 		strip += ("[bgcolor=#%s][color=#151613] %s%s [/color][/bgcolor]" % [COL.ochre.to_html(false), steps[i][0], " · вы" if mine_step else ""]) if on else ("[color=#6a6252] %s%s [/color]" % [steps[i][0], " · вы" if mine_step else ""])
 		if i < steps.size() - 1:
 			strip += "[color=#4a4438]→[/color]"
@@ -1625,7 +1627,7 @@ func _process(dt: float) -> void:
 func _banner() -> void:
 	if not banner or m.phase == Match.Phase.OVER:
 		return
-	var txt: String = {Match.Phase.HIDERS: "Ход %d · прятуны" % m.turn, Match.Phase.SEEKERS: "Ход %d · искатель" % m.turn, Match.Phase.ENCOUNTER: "Встреча!"}.get(m.phase, "")
+	var txt: String = {Match.Phase.ORDERS: "Ход %d" % m.turn, Match.Phase.ENCOUNTER: "Встреча!"}.get(m.phase, "")
 	var mine: bool = _pending().has(viewer) or not m.pending_encounter(viewer).is_empty()
 	banner.text = txt + ("  —  ваш ход" if mine else "")
 	banner.modulate.a = 0.0

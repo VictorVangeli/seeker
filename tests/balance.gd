@@ -23,9 +23,13 @@ func _init() -> void:
 		var rng := RandomNumberGenerator.new()
 		rng.seed = sd + 1
 		while m.phase != Match.Phase.OVER:
-			var role := Match.Role.HIDER if m.phase == Match.Phase.HIDERS else Match.Role.SEEKER
+			if m.phase == Match.Phase.ENCOUNTER:
+				m.live.clear()
+				m._run_encounters()
+				continue
 			for p in m.players.values():
-				if p.role == role and not p.caught and not m.orders.has(p.id) and m.phase != Match.Phase.OVER:
+				var role: int = p.role
+				if not p.caught and not m.orders.has(p.id) and m.phase != Match.Phase.OVER:
 					if role == Match.Role.SEEKER:
 						var v := m.view_for(p.id)
 						st.seeker_turns += 1
