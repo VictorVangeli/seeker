@@ -390,18 +390,18 @@ function render(hash,time=TIME_Q,view=VIEW_Q,target){
 // буфер 1152×1152 (клетка 96). Без фигур, маркеров, круга, сетки, тумана: это рисует Godot.
 const BAKE_HASH='0x5eeca1e2b7f04a1d9c3e8f6a2b1d4c7e9f0a3b5c6d7e8f9a0b1c2d3e4f5a6b7c';
 const GAME_MAP=[
- '.........T..',
+ '........TT..',
+ '.####...TT..',
  '.####.......',
- '.####.T.....',
  '.####.~~~...',
- '......~~~.T.',
- '.T....~~~...',
- '..T.........',
- '......T.####',
+ '......~~~.TT',
+ 'TT....~~~.TT',
+ 'TT..........',
+ '......TT####',
+ '..rr..TT####',
  '..rr....####',
- '..rr..T.####',
- '.T.......T..',
- '............'];
+ '.T..TT......',
+ '....TT......'];
 let PATHSEGS=null;
 function segAngle(x,y){let best=0,bd=1e9;for(const[[a,b],[c,d]]of PATHSEGS){const dx=c-a,dy=d-b,t=Math.max(0,Math.min(1,((x-a)*dx+(y-b)*dy)/(dx*dx+dy*dy))),dd=Math.hypot(a+dx*t-x,b+dy*t-y);if(dd<bd){bd=dd;best=Math.atan2(dy,dx);}}return best;}
 function cellsOf(map,ch){const out=[];map.forEach((row,j)=>[...row].forEach((c,i)=>{if(c===ch)out.push([i,j]);}));return out;}
@@ -415,7 +415,7 @@ function sceneGrid(F,hash,pal,map,time){
   for(let i=0;i<30;i++)fill(3,r()<.5?pal.grass2:pal.grassDk,path.ell(r()*Wd,r()*Hd,24+r()*50,14+r()*30,r()*3),.4);
   // тропа (декоративная, по свободным клеткам): от двери избы на юг, вдоль ряда 7, вниз по столбцу 5; ветка от второй избы на восток
   const P=(i,j)=>[i*CELL,j*CELL];
-  const routes=[[[3,4],[3,7.5],[0,7.5]],[[3,7.5],[5.5,7.5],[5.5,12]],[[10,10],[10,10.5],[12,10.5]]];
+  const routes=[[[3,4],[3,7.5],[0,7.5]],[[3,7.5],[4.5,7.5],[4.5,9.5],[7.5,9.5],[7.5,12]],[[10,10],[10,10.5],[12,10.5]]];
   PATHSEGS=[];
   routes.forEach((rt,ri)=>{const pts=[];for(let k=0;k<rt.length-1;k++){const[a,b]=P(...rt[k]),[c,d]=P(...rt[k+1]);PATHSEGS.push([[a,b],[c,d]]);
       for(let t=0;t<1;t+=.1){const x=a+(c-a)*t,y=b+(d-b)*t,w=(vnoise(x/30,y/30,ri+40)-.5)*6;pts.push([x+(d-b?w:0),y+(c-a?w:0)]);}}
@@ -446,9 +446,10 @@ function sceneGrid(F,hash,pal,map,time){
     fill(10,'#3a2a20',path.rect(X+Wh*.7,Y+9,12,12));fill(10,'#20160f',path.rect(X+Wh*.7+2,Y+11,8,8));
     fill(11,'#e8b04a',path.rect(X+Wh/2-10,Y+Hh-2,20,4));
     fill(11,'#e8b04a',path.poly([[X+Wh/2-10,Y+Hh+2],[X+Wh/2-16,Y+Hh+30],[X+Wh/2+16,Y+Hh+30],[X+Wh/2+10,Y+Hh+2]]),.28);}
-  // деревья: ель или берёза кроной сверху, строго в своей клетке
+  // деревья: ель или берёза кроной сверху
   const[b0,b1]=BIRCH[F['Берёзы']].map(c=>time==='dusk'?mix(c,'#14150e',.28):c);
-  for(const[i,j]of cellsOf(map,'T')){const x=cx(i)+(tr()-.5)*4,y=cx(j)+(tr()-.5)*4,R=15.5+tr()*2.5;
+  // кроны крупнее клетки, как в концепте (R 26–44): блок 2×2 — R 42, одиночное — R 26 (то же в game.gd tree_crowns)
+  for(const[i0,j0,i1,j1]of blocks(cellsOf(map,'T'))){const n=Math.min(i1-i0,j1-j0)+1,x=(i0+n/2)*CELL,y=(j0+n/2)*CELL,R=n>1?42:26;
     if(tr()<.35){fill(10,'#0f1610',path.ell(x+R*.25,y+R*.3,R,R),.45);fill(6,b0,path.ell(x,y,R,R));fill(6,b1,path.ell(x-R*.25,y-R*.25,R*.55,R*.55));fill(7,'#d6cfbb',path.rect(x-2,y-2,4,4));}
     else{TREES.push([x,y,R]);fill(10,'#0f1610',path.ell(x+R*.25,y+R*.3,R,R),.5);
       fill(5,pal.pine0,path.ell(x,y,R,R));fill(5,pal.pine1,path.ell(x-R*.2,y-R*.2,R*.62,R*.62));fill(5,pal.pine2,path.ell(x-R*.3,y-R*.3,R*.28,R*.28));}}

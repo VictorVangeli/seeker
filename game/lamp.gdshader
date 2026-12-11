@@ -6,7 +6,7 @@
 shader_type canvas_item;
 
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
-uniform sampler2D mask : filter_nearest;     // 12×12: 1 — земля, мазки света; 0 — дерево/изба/вода
+uniform sampler2D mask : filter_linear;      // 120×120: 1 — земля и вода, 0 — избы и кроны деревьев
 uniform vec2 map_size = vec2(648.0, 648.0);
 uniform float unit = 1.35;
 uniform vec2 lamp_px = vec2(0.0);
@@ -23,13 +23,7 @@ float vnoise(vec2 p) {
 
 bool watery(vec3 c) { return c.b > c.g * 0.97 && c.b > c.r * 1.05; }
 
-bool ground(vec2 mp) {
-	float k = texture(mask, mp / map_size).r;
-	if (k > 0.75) return true;
-	if (k < 0.25) return false;
-	vec2 cell = map_size / 12.0;                     // дерево: крона — круг в клетке
-	return distance(mp, (floor(mp / cell) + 0.5) * cell) > cell.x * 0.46;
-}
+bool ground(vec2 mp) { return texture(mask, mp / map_size).r > 0.5; }   // 0 — изба или крона
 
 // цвет сцены до живописи: карта + градиент света + кольцо (в px карты)
 vec3 base(vec2 mp, vec2 suv_per_px, vec2 suv0, vec2 mp0) {

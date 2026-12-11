@@ -13,21 +13,21 @@ const Bots := preload("res://game/bots.gd")
 const C := 54            # клетка, px
 const UNIT := C / 40.0   # px на единицу концепта (там клетка 40)
 const MAPW := 12 * C
-const MAP := [   # избы 4×3, как в концепте
-	".........T..",
+const MAP := [   # избы 4×3 и кроны деревьев крупнее клетки (блоки 2×2), как в концепте
+	"........TT..",
+	".####...TT..",
 	".####.......",
-	".####.T.....",
 	".####.~~~...",
-	"......~~~.T.",
-	".T....~~~...",
-	"..T.........",
-	"......T.####",
+	"......~~~.TT",
+	"TT....~~~.TT",
+	"TT..........",
+	"......TT####",
+	"..rr..TT####",
 	"..rr....####",
-	"..rr..T.####",
-	".T.......T..",
-	"............",
+	".T..TT......",
+	"....TT......",
 ]
-const TASKS := [Vector2i(11, 6), Vector2i(4, 0), Vector2i(5, 11), Vector2i(0, 6)]
+const TASKS := [Vector2i(11, 6), Vector2i(4, 0), Vector2i(7, 11), Vector2i(0, 7)]
 const SHOPS := {Vector2i(3, 8): Match.Role.HIDER, Vector2i(2, 9): Match.Role.SEEKER}
 const SPAWN := {"S": Vector2i(6, 6), "H1": Vector2i(0, 0), "H2": Vector2i(10, 1), "H3": Vector2i(1, 10)}
 const IDS := ["S", "H1", "H2", "H3"]
@@ -160,11 +160,14 @@ func _build_layers() -> void:
 	paint.visible = not tex.has("map")          # запечённый фон уже написан маслом
 	_backbuffer()
 	lamp = _shader_rect("res://game/lamp.gdshader")
-	var mask := Image.create(12, 12, false, Image.FORMAT_L8)
-	for y in 12:
-		for x in 12:
-			# как в концепте: свет ложится на траву, тропу и воду; избы и кроны деревьев рисуются поверх своими мазками
-			mask.set_pixel(x, y, Color.BLACK if MAP[y][x] == "#" else (Color(0.5, 0.5, 0.5) if MAP[y][x] == "T" else Color.WHITE))
+	# как в концепте: свет ложится на траву, тропу и воду; избы и кроны деревьев рисуются поверх своими мазками
+	var mask := Image.create(120, 120, false, Image.FORMAT_L8)        # 4 единицы концепта на пиксель
+	var crowns := tree_crowns()
+	for py in 120:
+		for px in 120:
+			var u := Vector2(px * 4 + 2, py * 4 + 2)
+			var free: bool = MAP[py / 10][px / 10] != "#" and not crowns.any(func(t): return u.distance_to(t[0]) < t[1])
+			mask.set_pixel(px, py, Color.WHITE if free else Color.BLACK)
 	lamp.material.set_shader_parameter("mask", ImageTexture.create_from_image(mask))
 	_backbuffer()
 	light = _shader_rect("res://game/light.gdshader")
@@ -190,6 +193,24 @@ func _shader_rect(path: String) -> ColorRect:
 	r.material = mat
 	board.add_child(r)
 	return r
+
+
+## Кроны деревьев в единицах концепта (клетка 40): блок 2×2 — большое дерево R = 42, одиночное — R = 26.
+## Те же правила в concept/genart/topdown.html (sceneGrid). Укрытие — все клетки блока.
+static func tree_crowns() -> Array:
+	var out: Array = []
+	var used := {}
+	for y in 12:
+		for x in 12:
+			if MAP[y][x] != "T" or used.has(Vector2i(x, y)):
+				continue
+			var big: bool = x < 11 and y < 11 and MAP[y][x + 1] == "T" and MAP[y + 1][x] == "T" and MAP[y + 1][x + 1] == "T"
+			var n := 2 if big else 1
+			for dy in n:
+				for dx in n:
+					used[Vector2i(x + dx, y + dy)] = true
+			out.append([Vector2(x + n / 2.0, y + n / 2.0) * 40.0, 42.0 if big else 26.0])
+	return out
 
 
 # ---------- панель: текст и кнопки ----------
