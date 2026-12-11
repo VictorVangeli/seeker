@@ -1,6 +1,6 @@
 # Gates: ядро правил Seeker (Godot 4)
 
-OWNS: core/**, tests/**, project.godot, GATES.md
+OWNS: core/**, tests/**, game/**, project.godot, GATES.md
 
 Scope: чистая логика партии без графики — сетка, одновременные фазы по ролям, круг-индикатор, следы, ловушки, туман войны, бой d20 с преимуществом/помехой — с проверками, запускаемыми в Godot без окна.
 
@@ -43,3 +43,11 @@ Scope: чистая логика партии без графики — сетк
   CHECK: godot --headless --path . -s tests/run_tests.gd -- __fail__ ; echo "fail-exit=$?"
   EXPECT: /FAIL __fail__:[\s\S]*fail-exit=1/
   EVIDENCE: automatic-evidence=v1; definition-sha256=9456b28b3e1e7b526fdef526c6c1d86d0da21208abf8a6d32d11de86dacd8b43; exit=0; EXPECT=matched; output-sha256=355945a10d31470900eb52ef70f9fe2fee16c5d6e974b2a4d85e6e5cb0f68afc; output-bytes=211; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+
+- [x] G9: поле — партия целиком разыгрывается ботами через сцену игры без ошибок скриптов
+  CHECK: godot --headless --path . -- autoplay
+  EXPECT: /^AUTOPLAY OK turns=\d+ winner=(SEEKER|HIDER)/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=1bc0e1060d845db9414a61d582f81bc1c97cfeef8b15099a0c835ded1b039e30; exit=0; EXPECT=matched; output-sha256=888b52f59fefc95c16ecca2207acb0411a123b07bd0140881dda87f0037e0e78; output-bytes=116; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+
+- [x] G10: окно поля — клетки, круг фонаря, достижимые клетки, туман войны и панель видны на снимке
+  EVIDENCE: manual 2026-12-11 — снимок `godot --path . -- shot field.png` (896×576, Metal, M1 Pro) просмотрен: сетка 12×12 с избами, болотом, деревьями и рискованной зоной; круг фонаря радиусом 3 вокруг искателя; рамки достижимых за 3 шага клеток в обход болота; дымка за кругом; панель «Круг: далеко», ловушек 2, подсказки управления

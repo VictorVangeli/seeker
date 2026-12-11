@@ -134,7 +134,7 @@ func _resolve_seekers() -> void:
 
 func _encounter(s: Dictionary, h: Dictionary) -> void:
 	var r := Combat.resolve(rng, s, h)
-	events.append("встреча %s и %s: %s" % [s.id, h.id, r])
+	events.append("встреча %s и %s → %s %s" % [s.id, h.id, r.result, r])
 	match r.result:
 		"caught":
 			h.caught = true                 # становится душой

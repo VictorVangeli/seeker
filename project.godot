@@ -4,4 +4,12 @@ config_version=5
 [application]
 
 config/name="Seeker"
+run/main_scene="res://game/main.tscn"
 config/features=PackedStringArray("4.7")
+
+[display]
+
+window/size/viewport_width=896
+window/size/viewport_height=576
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
