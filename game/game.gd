@@ -130,6 +130,10 @@ var toast: PanelContainer
 var cam := Vector2.ZERO           # центр камеры в координатах карты
 var seen := {}                    # разведанные клетки — для миникарты
 var peek := false                 # камера смотрит в точку с миникарты
+var free_cam := false             # игрок двигал карту сам — не возвращать к герою до нового хода
+var zoom := 1.0
+var dragging := false
+var safe := Rect2()               # часть экрана, не закрытая полосами HUD
 var peek_until := 0
 const ACT_ICON := {move = "→", ritual = "◆", dig = "✚", hide = "◐", snare = "∞", decoy = "✱", attack = "⚔", douse = "✕", search = "⌕", trap = "⊗"}
 
@@ -375,10 +379,18 @@ void fragment() {
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.draw.connect(_draw_pointers)
 	add_child(hud)
-	var panel := func(bg := Color(0.086, 0.078, 0.059, 0.88), line := Color(COL.muted, 0.3), pad := 10) -> PanelContainer:
+	var strip := func(top_side: bool) -> PanelContainer:
 		var pc := PanelContainer.new()
-		var st := _box(bg, line, pad)
-		st.set_corner_radius_all(10)
+		var st := _box(Color(0.07, 0.065, 0.05, 0.94), Color(COL.muted, 0.28), 0)
+		st.set_border_width_all(0)
+		if top_side:
+			st.border_width_bottom = 1
+		else:
+			st.border_width_top = 1
+		st.content_margin_left = 12
+		st.content_margin_right = 12
+		st.content_margin_top = 6
+		st.content_margin_bottom = 6
 		pc.add_theme_stylebox_override("panel", st)
 		pc.mouse_filter = Control.MOUSE_FILTER_STOP
 		hud.add_child(pc)
@@ -393,116 +405,140 @@ void fragment() {
 		r.mouse_filter = Control.MOUSE_FILTER_PASS
 		parent.add_child(r)
 		return r
-	# верх: ход, таймер, цель, огни, ветер
-	ui.top = panel.call()
+	var card := func(bg := Color(0.07, 0.065, 0.05, 0.88), line := Color(COL.muted, 0.3)) -> PanelContainer:
+		var pc := PanelContainer.new()
+		var st := _box(bg, line, 8)
+		st.set_corner_radius_all(8)
+		pc.add_theme_stylebox_override("panel", st)
+		return pc
+
+	# ===== верхняя полоса: [правила, заново] · ход/таймер/приказы/цель/огни · ветер =====
+	ui.top = strip.call(true)
 	var tv := VBoxContainer.new()
-	tv.add_theme_constant_override("separation", 6)
+	tv.add_theme_constant_override("separation", 4)
 	ui.top.add_child(tv)
-	ui.phase = rich.call(tv)
+	var th := HBoxContainer.new()
+	th.add_theme_constant_override("separation", 10)
+	tv.add_child(th)
+	ui.sys = HBoxContainer.new()
+	ui.sys.add_theme_constant_override("separation", 4)
+	th.add_child(ui.sys)
+	ui.rules = _button(ui.sys, "?", func(): _show_rules(), "Правила вашей роли (H).")
+	ui.again = _button(ui.sys, "↻", func(): new_match(int(Time.get_unix_time_from_system())), "Новая партия и случайная роль (R).")
+	for b in [ui.rules, ui.again]:
+		b.custom_minimum_size = Vector2(30, 28)
+	ui.phase = rich.call(th)
+	ui.phase.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ui.phase.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ui.wind = rich.call(th)
 	ui.tbar = ProgressBar.new()
 	ui.tbar.show_percentage = false
-	ui.tbar.custom_minimum_size.y = 4
-	ui.tbar.add_theme_stylebox_override("background", _box(Color(1, 1, 1, 0.08), Color(0, 0, 0, 0), 0))
+	ui.tbar.custom_minimum_size.y = 3
+	ui.tbar.add_theme_stylebox_override("background", _box(Color(1, 1, 1, 0.06), Color(0, 0, 0, 0), 0))
 	ui.tbar.add_theme_stylebox_override("fill", _box(COL.ochre, Color(0, 0, 0, 0), 0))
 	tv.add_child(ui.tbar)
-	# слева сверху: правила и новая партия
-	ui.sys = HBoxContainer.new()
-	ui.sys.add_theme_constant_override("separation", 6)
-	hud.add_child(ui.sys)
-	ui.rules = _button(ui.sys, "?  H", func(): _show_rules(), "Правила вашей роли (H).")
-	ui.again = _button(ui.sys, "↻  R", func(): new_match(int(Time.get_unix_time_from_system())), "Новая партия и случайная роль (R).")
-	# справа сверху: миникарта и лента
+
+	# ===== справа под полосой: миникарта (M — скрыть) и короткая лента =====
 	ui.right = VBoxContainer.new()
-	ui.right.add_theme_constant_override("separation", 8)
+	ui.right.add_theme_constant_override("separation", 6)
+	ui.right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(ui.right)
-	var mp: PanelContainer = panel.call()
-	hud.remove_child(mp)
+	var mp: PanelContainer = card.call()
 	ui.right.add_child(mp)
 	ui.mini = Control.new()
-	ui.mini.custom_minimum_size = Vector2(150, 150)
+	ui.mini.custom_minimum_size = Vector2(118, 118)
 	ui.mini.draw.connect(_draw_mini)
 	ui.mini.gui_input.connect(_mini_input)
-	ui.mini.tooltip_text = "Миникарта: только разведанное. Рамка — что на экране. Клик — посмотреть туда."
+	ui.mini.tooltip_text = "Миникарта: только разведанное, рамка — что на экране. Клик — посмотреть туда. M — скрыть."
 	mp.add_child(ui.mini)
-	var lp: PanelContainer = panel.call()
-	hud.remove_child(lp)
+	var lp: PanelContainer = card.call()
 	ui.right.add_child(lp)
-	ui.log = rich.call(lp, 270.0)
-	# слева снизу: голоса над карточкой героя
-	ui.left = VBoxContainer.new()
-	ui.left.add_theme_constant_override("separation", 6)
-	hud.add_child(ui.left)
+	ui.log = rich.call(lp, 230.0)
+	ui.log.add_theme_font_size_override("normal_font_size", 12)
+
+	# ===== слева под полосой: голоса навыков =====
 	ui.voices = VBoxContainer.new()
-	ui.voices.add_theme_constant_override("separation", 6)
-	ui.left.add_child(ui.voices)
-	var hp: PanelContainer = panel.call()
-	hud.remove_child(hp)
-	ui.left.add_child(hp)
-	var hv := VBoxContainer.new()
-	hv.add_theme_constant_override("separation", 4)
-	hp.add_child(hv)
-	ui.head = rich.call(hv, 250.0)
-	ui.dash = rich.call(hv, 250.0)
-	# низ по центру: выбор (перки, лавка), подсказка, действия
-	ui.mid = VBoxContainer.new()
-	ui.mid.add_theme_constant_override("separation", 8)
-	hud.add_child(ui.mid)
+	ui.voices.add_theme_constant_override("separation", 4)
+	ui.voices.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(ui.voices)
+
+	# ===== над нижней полосой: перки и лавка =====
 	ui.choices = HFlowContainer.new()
 	ui.choices.add_theme_constant_override("h_separation", 6)
 	ui.choices.alignment = FlowContainer.ALIGNMENT_CENTER
-	ui.mid.add_child(ui.choices)
-	ui.bar = panel.call()
-	hud.remove_child(ui.bar)
-	ui.mid.add_child(ui.bar)
-	var bv := VBoxContainer.new()
-	bv.add_theme_constant_override("separation", 8)
-	ui.bar.add_child(bv)
-	ui.hint = rich.call(bv, 520.0)
+	hud.add_child(ui.choices)
+
+	# ===== нижняя полоса: герой | подсказка + действия | рывок + ход =====
+	ui.dock = strip.call(false)
+	var dh := HBoxContainer.new()
+	dh.add_theme_constant_override("separation", 14)
+	ui.dock.add_child(dh)
+	ui.left = VBoxContainer.new()
+	ui.left.add_theme_constant_override("separation", 2)
+	ui.left.custom_minimum_size.x = 230
+	dh.add_child(ui.left)
+	ui.head = rich.call(ui.left, 230.0)
+	ui.dash = rich.call(ui.left, 230.0)
+	dh.add_child(VSeparator.new())
+	ui.mid = VBoxContainer.new()
+	ui.mid.add_theme_constant_override("separation", 5)
+	ui.mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dh.add_child(ui.mid)
+	ui.bar = ui.mid
+	ui.hint = rich.call(ui.mid, 200.0)
+	ui.hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var acts := HFlowContainer.new()
-	acts.add_theme_constant_override("h_separation", 6)
-	acts.add_theme_constant_override("v_separation", 6)
-	acts.alignment = FlowContainer.ALIGNMENT_CENTER
-	bv.add_child(acts)
+	acts.add_theme_constant_override("h_separation", 5)
+	acts.add_theme_constant_override("v_separation", 5)
+	ui.mid.add_child(acts)
 	ui.acts = {}
 	for k in ACTS:
 		var kk: String = k
 		var b := _button(acts, "", func(): _select(kk), "")
 		b.toggle_mode = true
-		b.custom_minimum_size = Vector2(74, 54)
-		b.add_theme_font_size_override("font_size", 12)
+		b.custom_minimum_size = Vector2(0, 34)
+		b.add_theme_font_size_override("font_size", 13)
+		b.add_theme_stylebox_override("pressed", _box(Color("#5a4520"), COL.ochre, 6))
 		if tex.has("icon_" + k):
 			b.icon = tex["icon_" + k]
-			b.expand_icon = true
-			b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
-			b.add_theme_constant_override("icon_max_width", 30)
-			b.custom_minimum_size.y = 62
-		b.add_theme_stylebox_override("pressed", _box(Color("#5a4520"), COL.ochre, 6))
+			b.add_theme_constant_override("icon_max_width", 20)
 		ui.acts[k] = b
-	# справа снизу: рывок, предмет, ход
+	dh.add_child(VSeparator.new())
 	ui.go_box = VBoxContainer.new()
-	ui.go_box.add_theme_constant_override("separation", 6)
-	hud.add_child(ui.go_box)
-	ui.sprint = _button(ui.go_box, "Рывок (Q)", func(): _toggle("sprint"), "Ещё +%d клетка за ход ценой %d выносливости. Стоять — +2 выносливости, идти — +1. Кроны и бурелом стоят 2 шага, брод — 3." % [Match.SPRINT, Match.SPRINT_COST])
-	ui.use = _button(ui.go_box, "Предмет (U)", func(): _cycle_use(m.players[viewer]); _redraw(), "")
-	ui.betray = _button(ui.go_box, "Выдать (X)", func(): _cycle_betray(m.players[viewer]); _redraw(), "Только в режиме «каждый за себя»: искатель увидит, где стоит выбранный товарищ, а вы получите 2 очка.")
-	ui.go = _button(ui.go_box, "Сделать ход ⏎", _confirm, "Отдать приказ. Все игроки отдают приказы тайно и одновременно; когда приказы есть у всех — ход разыгрывается разом.")
-	ui.go.custom_minimum_size = Vector2(176, 70)
+	ui.go_box.add_theme_constant_override("separation", 4)
+	dh.add_child(ui.go_box)
+	var mods := HBoxContainer.new()
+	mods.add_theme_constant_override("separation", 4)
+	ui.go_box.add_child(mods)
+	ui.sprint = _button(mods, "Рывок (Q)", func(): _toggle("sprint"), "Ещё +%d клетка за ход ценой %d выносливости. Стоять — +2 выносливости, идти — +1. Кроны и бурелом стоят 2 шага, брод — 3." % [Match.SPRINT, Match.SPRINT_COST])
+	ui.use = _button(mods, "Предмет (U)", func(): _cycle_use(m.players[viewer]); _redraw(), "")
+	ui.betray = _button(mods, "Выдать (X)", func(): _cycle_betray(m.players[viewer]); _redraw(), "Только в режиме «каждый за себя»: искатель увидит, где стоит выбранный товарищ, а вы получите 2 очка.")
+	for b in [ui.sprint, ui.use, ui.betray]:
+		b.add_theme_font_size_override("font_size", 12)
+	ui.go = _button(ui.go_box, "Сделать ход ⏎", _confirm, "Отдать приказ (Enter). Все отдают приказы тайно и одновременно; когда приказы есть у всех — ход разыгрывается разом.")
+	ui.go.custom_minimum_size = Vector2(170, 44)
+	ui.go.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	ui.go.add_theme_color_override("font_color", COL.ink)
 	ui.go.add_theme_color_override("font_hover_color", COL.ink)
-	ui.go.add_theme_color_override("font_disabled_color", Color(COL.ink, 0.6))
-	var gs := _box(COL.ochre, COL.ochre, 8)
-	gs.set_corner_radius_all(10)
+	ui.go.add_theme_color_override("font_disabled_color", Color(COL.paper, 0.5))
+	var gs := _box(COL.ochre, COL.ochre, 6)
+	gs.set_corner_radius_all(8)
 	ui.go.add_theme_stylebox_override("normal", gs)
-	var gh := _box(Color("#e8b860"), COL.ochre, 8)
-	gh.set_corner_radius_all(10)
+	var gh := _box(Color("#e8b860"), COL.ochre, 6)
+	gh.set_corner_radius_all(8)
 	ui.go.add_theme_stylebox_override("hover", gh)
-	var gd := _box(Color(COL.ochre, 0.35), Color(0, 0, 0, 0), 8)
-	gd.set_corner_radius_all(10)
+	var gd := _box(Color(1, 1, 1, 0.05), Color(COL.muted, 0.3), 6)
+	gd.set_corner_radius_all(8)
 	ui.go.add_theme_stylebox_override("disabled", gd)
-	ui.go.add_theme_font_size_override("font_size", 16)
+	ui.go.add_theme_font_size_override("font_size", 15)
+	var panel := func(bg: Color, line: Color, pad: int) -> PanelContainer:
+		var pc: PanelContainer = card.call(bg, line)
+		pc.get_theme_stylebox("panel").set_content_margin_all(pad)
+		hud.add_child(pc)
+		return pc
+
 	# плашка тревоги
-	toast = panel.call(Color(0.09, 0.06, 0.05, 0.92), Color("#e0603a"), 8)
+	toast = panel.call(Color(0.09, 0.06, 0.05, 0.94), Color("#e0603a"), 8)
 	var tl := Label.new()
 	tl.add_theme_color_override("font_color", Color("#ff9a7a"))
 	tl.add_theme_font_size_override("font_size", 16)
@@ -528,7 +564,7 @@ void fragment() {
 	add_child(flash_rect)
 	banner = Label.new()
 	banner.theme = theme
-	banner.add_theme_font_size_override("font_size", 30)
+	banner.add_theme_font_size_override("font_size", 22)
 	banner.add_theme_color_override("font_color", COL.paper)
 	banner.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
 	banner.add_theme_constant_override("outline_size", 8)
@@ -574,64 +610,72 @@ func _layout() -> void:
 		return                              # придёт новый size_changed
 	var vs := get_viewport_rect().size
 	side = minf(vs.x, vs.y)
-	board.scale = Vector2.ONE * maxf(vs.x, vs.y) / MAPW
 	hud.size = vs
 	fear.size = vs
 	fear.material.set_shader_parameter("aspect", vs.x / vs.y)
 	flash_rect.position = Vector2.ZERO
 	flash_rect.size = vs
-	banner.position = Vector2(0, vs.y * 0.36)
-	banner.size = Vector2(vs.x, 50)
-	_camera(true)
 	_place_hud()
+	_camera(true)
 	_fit_modal()
 	if m:
 		_redraw()
 
 
-## Камера: центр — фишка героя (или точка с миникарты), карта не уходит за край экрана.
+## Масштаб: в свободную часть экрана входит ~10 рядов клеток; колесо мыши меняет zoom.
+func _scale() -> float:
+	var fit: float = minf(safe.size.x / (12.0 * C), safe.size.y / (9.5 * C))
+	return fit * zoom
+
+
+## Камера держит точку cam в центре свободной части экрана (между полосами HUD).
+## Карту можно сдвинуть так, чтобы любой её край дошёл до края свободной части, — дальше нельзя.
 func _camera(snap := false) -> void:
-	var vs := get_viewport_rect().size
-	var sc := board.scale.x
-	var want := (vs / 2 - cam * sc).clamp(vs - Vector2(MAPW, MAPW) * sc, Vector2.ZERO)
-	board.position = want if snap else board.position.lerp(want, 0.18)
+	var sc := _scale()
+	board.scale = Vector2.ONE * sc
+	var mapsz := Vector2(MAPW, MAPW) * sc
+	var want := safe.get_center() - cam * sc
+	for ax in 2:
+		var lo: float = safe.end[ax] - mapsz[ax] - C * sc * 0.5
+		var hi: float = safe.position[ax] + C * sc * 0.5
+		want[ax] = clampf(want[ax], lo, hi) if lo <= hi else safe.get_center()[ax] - mapsz[ax] / 2
+	board.position = want if snap else board.position.lerp(want, 0.2)
 
 
 func _place_hud() -> void:
 	var vs := get_viewport_rect().size
-	var mg := 12.0
-	var narrow := vs.x < 700.0
-	ui.go.custom_minimum_size.x = 140.0 if narrow else 176.0
-	for b in [ui.sprint, ui.use, ui.betray]:
-		b.custom_minimum_size.x = ui.go.custom_minimum_size.x
-	var hero_w := clampf(vs.x - 140.0 - mg * 3 - 24.0, 160.0, 250.0) if narrow else 250.0
+	var narrow := vs.x < 760.0
+	var mg := 8.0
+	ui.left.visible = not narrow or true
+	ui.left.custom_minimum_size.x = 170.0 if narrow else 230.0
 	for r in [ui.head, ui.dash]:
-		r.custom_minimum_size.x = hero_w
-	ui.phase.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if narrow else TextServer.AUTOWRAP_OFF
-	ui.phase.custom_minimum_size.x = vs.x - mg * 2 - 24 if narrow else 0.0
+		r.custom_minimum_size.x = ui.left.custom_minimum_size.x
 	ui.log.get_parent().visible = not narrow
-	ui.mini.custom_minimum_size = Vector2(110, 110) if narrow else Vector2(150, 150)
-	var avail: float = vs.x - mg * 2 if narrow else vs.x - hero_w - 176.0 - mg * 4
-	ui.hint.custom_minimum_size.x = clampf(avail - 24.0, 240.0, 720.0)
-	for k in ["top", "sys", "right", "left", "mid", "go_box"]:
-		ui[k].reset_size()
-	ui.top.position = Vector2((vs.x - ui.top.size.x) / 2, mg)
-	var below_top: float = ui.top.position.y + ui.top.size.y + 8
-	ui.sys.position = Vector2(mg, below_top if narrow else mg)
-	ui.right.position = Vector2(vs.x - ui.right.size.x - mg, below_top if narrow else mg)
-	if narrow:          # телефон: действия внизу во всю ширину, над ними герой и кнопка хода
-		ui.mid.position = Vector2((vs.x - ui.mid.size.x) / 2, vs.y - ui.mid.size.y - mg)
-		var above: float = ui.mid.position.y - 8
-		ui.go_box.position = Vector2(vs.x - ui.go_box.size.x - mg, above - ui.go_box.size.y)
-		ui.left.position = Vector2(mg, above - ui.left.size.y)
-	else:
-		ui.left.position = Vector2(mg, vs.y - ui.left.size.y - mg)
-		ui.go_box.position = vs - ui.go_box.size - Vector2(mg, mg)
-		var mid_x: float = (vs.x - ui.mid.size.x) / 2
-		mid_x = clampf(mid_x, ui.left.size.x + mg * 2, maxf(ui.left.size.x + mg * 2, vs.x - ui.go_box.size.x - ui.mid.size.x - mg * 2))
-		ui.mid.position = Vector2(mid_x, vs.y - ui.mid.size.y - mg)
+	ui.mini.custom_minimum_size = Vector2(90, 90) if narrow else Vector2(118, 118)
+	ui.go.custom_minimum_size.x = 120.0 if narrow else 170.0
+	ui.top.position = Vector2.ZERO
+	ui.top.size = Vector2(vs.x, 0)
+	ui.top.reset_size()
+	ui.top.size.x = vs.x
+	ui.dock.reset_size()
+	ui.dock.size.x = vs.x
+	ui.hint.custom_minimum_size.x = maxf(160.0, vs.x - ui.left.custom_minimum_size.x - ui.go.custom_minimum_size.x - 80.0) if not narrow else vs.x - 40.0
+	ui.dock.reset_size()
+	ui.dock.size.x = vs.x
+	ui.dock.position = Vector2(0, vs.y - ui.dock.size.y)
+	var top_h: float = ui.top.size.y
+	safe = Rect2(0, top_h, vs.x, ui.dock.position.y - top_h)
+	ui.right.reset_size()
+	ui.right.position = Vector2(vs.x - ui.right.size.x - mg, top_h + mg)
+	ui.voices.reset_size()
+	ui.voices.position = Vector2(mg, top_h + mg)
+	ui.choices.reset_size()
+	ui.choices.size.x = vs.x
+	ui.choices.position = Vector2(0, ui.dock.position.y - ui.choices.size.y - 6)
 	toast.reset_size()
-	toast.position = Vector2((vs.x - toast.size.x) / 2, below_top)
+	toast.position = Vector2((vs.x - toast.size.x) / 2, top_h + mg)
+	banner.position = Vector2(0, top_h + 48)
+	banner.size = Vector2(vs.x, 40)
 
 
 func _fit_modal() -> void:
@@ -1206,8 +1250,7 @@ func _update_ui() -> void:
 		if not seeker:
 			d += "   [color=#f6d06a]%s[/color][color=#9a9078]%s[/color]" % ["свеча ×%d" % me.relic if me.relic > 0 else "", "" if me.relic > 0 else "свечи нет"]
 		var who := "прятун" if seeker else "искатель"
-		d += "\n[bgcolor=#%s30][color=#%s] %s %s — %s [/color][/bgcolor]" % [bc.to_html(false), bc.to_html(false), "Круг:" if seeker else "Страх:", who,
-			{"далеко": "далеко, 6+ клеток", "близко": "близко, 3–5 клеток", "рядом": "РЯДОМ, 1–2 клетки"}[v.band]]
+		d += "\n[color=#%s]● %s %s[/color] [color=#6a6252]%s[/color]" % [bc.to_html(false), who, {"далеко": "далеко", "близко": "близко", "рядом": "РЯДОМ"}[v.band], {"далеко": "6+ кл.", "близко": "3–5 кл.", "рядом": "1–2 кл."}[v.band]]
 		var fx := ""
 		if me.stunned > 0:
 			fx += _chip("оглушён · %d" % me.stunned, COL.rust)
@@ -1262,7 +1305,6 @@ func _update_ui() -> void:
 	for t in v.tasks:
 		if t.done:
 			line += "[color=#f08a3a]▲ %s · %d[/color]  " % [Match.DIRS[Match.direction(me.pos, t.pos)] if t.pos != me.pos else "здесь", t.burn]
-	line += "  [color=#8fb0d8]%s %s[/color] [color=#9a9078]· %s[/color]" % [WIND_ARROW[v.wind], v.wind_name, v.weather]
 	if v.zone.radius < 20:
 		line += "  [color=#b2553f]зона %d[/color]" % v.zone.radius
 	ui.phase.text = line
@@ -1274,6 +1316,8 @@ func _update_ui() -> void:
 	# панель действия: одно главное действие хода
 	var alive: bool = not me.caught
 	ui.bar.visible = true
+	ui.wind.text = "[color=#8fb0d8]%s %s[/color] [color=#9a9078]· %s[/color]" % [WIND_ARROW[v.wind], v.wind_name, v.weather]
+	ui.wind.tooltip_text = WEATHER_TEXT.get(v.weather, v.weather)
 	for k in ACTS:
 		var b: Button = ui.acts[k]
 		var reason := _act_reason(k, v)
@@ -1283,10 +1327,10 @@ func _update_ui() -> void:
 		var cnt := ""
 		if k in ["snare", "decoy", "trap"]:
 			cnt = " ×%d" % me.items[k]
-		b.text = ("%s%s · %s" % [ACTS[k].name, cnt, ACTS[k].key]) if b.icon else ("%s %s\n%s%s" % [ACT_ICON.get(k, "·"), ACTS[k].key, ACTS[k].name, cnt])
+		b.text = ("%s%s  %s" % [ACTS[k].name, cnt, ACTS[k].key]) if b.icon else ("%s %s%s  %s" % [ACT_ICON.get(k, "·"), ACTS[k].name, cnt, ACTS[k].key])
 		b.visible = b.visible and alive
 		b.tooltip_text = (ACTS[k].text % (Match.TASK_WORK if k == "ritual" else Match.SEAL) if "%d" in ACTS[k].text else ACTS[k].text) + ("" if reason == "" else "\n\nСейчас нельзя: " + reason)
-	ui.go.text = ("Дальше ⏎" if me.caught else ("Сделать ход ⏎\n[само через %d с]" % ceili(phase_left) if my_turn and timer_on else ("Ждём остальных…" if alive else "Сделать ход ⏎")))
+	ui.go.text = ("Дальше ⏎" if me.caught else ("Сделать ход ⏎" if my_turn else ("Ждём остальных…" if alive else "Сделать ход ⏎")))
 	ui.go.disabled = m.phase == Match.Phase.OVER or (alive and not my_turn)
 	ui.sprint.visible = alive
 	ui.sprint.disabled = not my_turn or me.stamina < Match.SPRINT_COST or me.snared > 0
@@ -1419,6 +1463,14 @@ func _unhandled_input(ev: InputEvent) -> void:
 				new_match(int(Time.get_unix_time_from_system()))
 			KEY_P:
 				paint.visible = not paint.visible
+			KEY_C:
+				free_cam = false
+				zoom = 1.0
+			KEY_M:
+				ui.right.visible = not ui.right.visible
+			KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN:
+				free_cam = true
+				cam += Vector2({KEY_LEFT: Vector2i(-1, 0), KEY_RIGHT: Vector2i(1, 0), KEY_UP: Vector2i(0, -1), KEY_DOWN: Vector2i(0, 1)}[ev.keycode]) * C * 2
 			KEY_H:
 				_show_rules()
 			KEY_W:
@@ -1455,6 +1507,18 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_ENTER, KEY_SPACE, KEY_KP_ENTER:
 				_confirm()
 		_redraw()
+	elif ev is InputEventMouseButton and ev.pressed and ev.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		var before := board.to_local(ev.position)
+		zoom = clampf(zoom * (1.12 if ev.button_index == MOUSE_BUTTON_WHEEL_UP else 1 / 1.12), 0.6, 2.2)
+		free_cam = true
+		cam = before + (safe.get_center() - ev.position) / _scale()
+		_camera(true)
+	elif ev is InputEventMouseButton and ev.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+		dragging = ev.pressed
+	elif ev is InputEventMouseMotion and dragging:
+		free_cam = true
+		cam -= ev.relative / board.scale.x
+		_camera(true)
 	elif ev is InputEventMouseMotion:
 		var lp := board.to_local(ev.position)
 		var c := Vector2i(lp / C)
@@ -1716,6 +1780,7 @@ func _process(dt: float) -> void:
 	if key != phase_key:
 		phase_key = key
 		phase_left = PHASE_TIME.get(m.phase, 20.0)
+		free_cam = false
 		_banner()
 	if timer_on and not (modal.visible and modal_choices.get_child_count() == 0):
 		if _pending().has(viewer) or not m.pending_encounter(viewer).is_empty():
@@ -1744,7 +1809,8 @@ func _process(dt: float) -> void:
 			disp[id] = p.move_toward(to, step)
 			facing[id] = Vector2i((to - p).sign()) if absf((to - p).x) > absf((to - p).y) * 2 or absf((to - p).y) > absf((to - p).x) * 2 else facing.get(id, Vector2i(0, -1))
 		busy = true
-	cam = disp.get(viewer, _center(m.players[viewer].pos)) if not peek else cam
+	if not peek and not free_cam:
+		cam = disp.get(viewer, _center(m.players[viewer].pos))
 	_camera()
 	if peek and Time.get_ticks_msec() > peek_until:
 		peek = false
@@ -1844,8 +1910,7 @@ func _draw_pointers() -> void:
 		pts.append([p, COL.ochre, "Лай"])
 	for p in v.signals:
 		pts.append([p, COL.soul, "Знак души"])
-	var top_y: float = ui.top.position.y + ui.top.size.y + 40
-	var inset := Rect2(Vector2(60, top_y), vs - Vector2(120, top_y + ui.mid.size.y + 40))
+	var inset := safe.grow_individual(-70, -30, -70 - ui.right.size.x * 0.0, -30)
 	for it in pts:
 		var sp: Vector2 = board.position + _center(it[0]) * board.scale.x
 		if inset.grow(40).has_point(sp):
