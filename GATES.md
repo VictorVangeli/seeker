@@ -47,7 +47,7 @@ Scope: чистая логика партии без графики — сетк
 - [x] G9: поле — партия целиком разыгрывается ботами через сцену игры без ошибок скриптов
   CHECK: godot --headless --path . -- autoplay
   EXPECT: /^AUTOPLAY OK turns=\d+ winner=(SEEKER|HIDER)/m
-  EVIDENCE: automatic-evidence=v1; definition-sha256=1bc0e1060d845db9414a61d582f81bc1c97cfeef8b15099a0c835ded1b039e30; exit=0; EXPECT=matched; output-sha256=ccb33c89a6a45d51171d77704701ab866817dc0cb61bdaec76d8882b59e16576; output-bytes=125; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+  EVIDENCE: automatic-evidence=v1; definition-sha256=1bc0e1060d845db9414a61d582f81bc1c97cfeef8b15099a0c835ded1b039e30; exit=0; EXPECT=matched; output-sha256=34b218674e98c378fbe9716ee749294988c0a35788d25b8bc95738fc0a342414; output-bytes=125; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
 
 - [x] G10: окно поля — клетки, круг фонаря, достижимые клетки, туман войны и панель видны на снимке
   EVIDENCE: manual 2026-12-11 — снимок `godot --path . -- shot field.png` (896×576, Metal, M1 Pro) просмотрен: сетка 12×12 с избами, болотом, деревьями и рискованной зоной; круг фонаря радиусом 3 вокруг искателя; рамки достижимых за 3 шага клеток в обход болота; дымка за кругом; панель «Круг: далеко», ловушек 2, подсказки управления
@@ -62,8 +62,8 @@ Scope: чистая логика партии без графики — сетк
   EXPECT: /png-ok\n0\s*$/
   EVIDENCE: automatic-evidence=v1; definition-sha256=e48fe02637a42da0d33897f4ee576b37ee4d025991507e15727c6ee193577d15; exit=0; EXPECT=matched; output-sha256=57f0ab26a9fc1f217383d24bb22c6b785ecbec2fce526fcaa68bac8d8d4608aa; output-bytes=9; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
 
-- [x] G13: интерфейс соответствует концепту: запечённая genart-карта и спрайты, свет фонаря и дымка тумана шейдером, зона, панель с голосами, журналом, перками и лавкой; душа ждёт на каждом ходу
-  EVIDENCE: manual 2026-12-11 — снимки `seed 7 as S`, `seed 7 as S skip 6`, `seed 11 as H1 skip 4 time day` просмотрены: genart-фон 1:1 с раскладкой MAP (избы, болото, деревья, бурелом), спрайты искателя/прятуна/души/лавок/задач; круг фонаря светлый, за ним дымка; зона сужается рамкой, вне зоны бурый налёт; панель: роль «Силач», голос «Выслеживание», журнал перков и поимок; душа H1 останавливается на ходу 4
+- [x] G13: интерфейс 1:1 с концептом topdown.html и понятные механики: свет/туман/пелена/кольцо/виньетка/зерно по формулам концепта, кнопки действий с подсказками, описание клетки при наведении, цель и «Сейчас», окно правил роли, окно разбора встречи с бросками d20
+  EVIDENCE: manual 2026-12-11 — снимки `seed 7 as S hover 75`, `seed 7 as H2 rules`, `seed 2 as S skip 11` сверены с концептом (topdown.html?time=dusk): тёмные сумерки, тёплое свечение у фонаря, мазковое кольцо, пелена за кругом, туман полосами, виньетка; подсказка «Трава — открытое место. Дойдёте за этот ход.»; окно правил прятуна; окно «Встреча: S и H3» с инициативой 19/18 и боем 8/19 → искатель оглушён
 
 - [x] G14: зона — раунды по 3 хода, сужение, перебежка, перки, прятун вне зоны выдаёт себя
   CHECK: godot --headless --path . -s tests/run_tests.gd -- zone
@@ -73,7 +73,7 @@ Scope: чистая логика партии без графики — сетк
 - [x] G15: задачи — монеты, очки, шум для искателя; 3 задачи — победа прятунов; риск даёт монету
   CHECK: godot --headless --path . -s tests/run_tests.gd -- tasks
   EXPECT: /^PASS tasks \d+$/m
-  EVIDENCE: automatic-evidence=v1; definition-sha256=a96f0f68edd098e15e68e1c73e7725817acc5cf7d22e9fc23bd9114836667336; exit=0; EXPECT=matched; output-sha256=1c7d0897559d0884ad8a254b647c5a63132655cfed3b94f6df174b413842a368; output-bytes=86; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+  EVIDENCE: automatic-evidence=v1; definition-sha256=a96f0f68edd098e15e68e1c73e7725817acc5cf7d22e9fc23bd9114836667336; exit=0; EXPECT=matched; output-sha256=b0b06ef4f4ae9b486fc7f784ba381324392e7e0511d4908cb7f3a7ba94bd00ae; output-bytes=86; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
 
 - [x] G16: лавки и предметы — покупка только в своей лавке и на свои монеты, плащ, масло, приманка с ложным следом и голосом
   CHECK: godot --headless --path . -s tests/run_tests.gd -- shop

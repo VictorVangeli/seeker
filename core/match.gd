@@ -49,6 +49,7 @@ var tasks: Array = []       # {pos, done}
 var shops := {}             # Vector2i -> Role
 var zone_center := Vector2i(6, 6)
 var tasks_done := 0
+var encounters: Array = []  # {turn, seeker, hider, tracked, ambushed, r} — для экрана встречи
 var events: Array = []      # события, для журнала и проверки детерминизма
 
 
@@ -265,8 +266,9 @@ func _resolve_hiders() -> void:
 		if h.cloak_turns > 0:
 			h.cloak_turns -= 1
 		else:
-			for c in route.slice(1):    # следы на каждой клетке пути, кроме стартовой
-				tracks.append({pos = c, turn = turn, owner = h.id, life = h.track_life})
+			for c in route.slice(1):    # следы на каждой клетке пути, кроме стартовой; в укрытии следов нет
+				if grid.get_cell(c) != Grid.Cell.COVER:
+					tracks.append({pos = c, turn = turn, owner = h.id, life = h.track_life})
 		h.pos = route[-1]
 		for t in traps.duplicate():
 			var reach: int = players[t.owner].trap_reach if players.has(t.owner) else 0
@@ -324,6 +326,8 @@ func _resolve_seekers() -> void:
 
 func _encounter(s: Dictionary, h: Dictionary) -> void:
 	var r := Combat.resolve(rng, s, h)
+	encounters.append({turn = turn, seeker = s.id, hider = h.id, tracked = s.get("tracked", false), ambushed = h.get("ambushed", false), r = r,
+		s_stats = {agility = s.agility, strength = s.strength}, h_stats = {agility = h.agility, strength = h.strength}})
 	events.append("встреча %s и %s → %s %s" % [s.id, h.id, r.result, r])
 	match r.result:
 		"caught":
