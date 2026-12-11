@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Seeker — genart</title>
+<style>
+html,body{margin:0;background:#151817;color:#8f8a7a;font:12px/1.5 Georgia,serif}
+main{padding:16px}canvas{display:block}#cap{margin-top:6px;max-width:640px}
+</style></head><body><main><canvas id="c"></canvas><div id="cap"></div></main>
+<script>
+// Seeker — живописные эскизы, hash-seeded.
+// URL: ?piece=map|portrait&hash=0x…(64 hex)&width=<px буфера>
+// Всё рисуется в дизайн-координатах (карта 640×400, портрет 400×400) и масштабируется один раз:
+// фиксированное число мазков, размер мазка масштабируется вместе с холстом (resolution.md, вариант 2).
+// Детерминизм: sfc32 от всех 32 байт хэша + именованные под-потоки; каждый мазок берёт значения
+// из счётчикового хэша (ячейка, слой), так что порядок выборки не связан с растром.
+// Область гарантии: тот же хэш → та же картина в одном движке; сглаживание растра между
+// браузерами может дать пиксельные отличия, композиция и признаки — нет.
+
+// ---------- PRNG ----------
+function seedFromHash(hash){
+  const hex=hash.replace(/^0x/i,'').padStart(64,'0').slice(-64),s=new Uint32Array(4);
+  for(let i=0;i<8;i++){const w=parseInt(hex.slice(i*8,i*8+8),16)>>>0;s[i%4]=(Math.imul(s[i%4]^w,0x9e3779b1)+i)>>>0;}
+  if(!(s[0]|s[1]|s[2]|s[3]))s[3]=1;return s;}
+function sfc32([a,b,c,d]){return()=>{a|=0;b|=0;c|=0;d|=0;const t=(((a+b)|0)+d)|0;d=(d+1)|0;a=b^(b>>>9);b=(c+(c<<3))|0;c=(c<<21)|(c>>>11);c=(c+t)|0;return(t>>>0)/4294967296;};}
+function fnv1a(s){let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193);}return h>>>0;}
+function stream(hash,label){const s=seedFromHash(hash),k=fnv1a(label);
+  const m=[0,1,2,3].map(i=>(s[i]^Math.imul(k+i,0x9e3779b1))>>>0);if(!(m[0]|m[1]|m[2]|m[3]))m[3]=1;
+  const r=sfc32(m);for(let i=0;i<12;i++)r();return r;}
+const int=(r,a,b)=>a+Math.floor(r()*(b-a+1));
+const weighted=(r,e)=>{let t=0;for(const[,w]of e)t+=w;let x=r()*t;for(const[v,w]of e){x-=w;if(x<0)return v;}return e[e.length-1][0];};
+const shuffle=(r,xs)=>{for(let i=xs.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[xs[i],xs[j]]=[xs[j],xs[i]];}return xs;};
+// счётчиковый хэш: целочисленный, одинаков во всех движках
+function ih(x,y,s){let h=(Math.imul(x|0,374761393)+Math.imul(y|0,668265263)+(s|0))|0;h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967296;}
+function vnoise(x,y,s){const xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi,u=xf*xf*(3-2*xf),v=yf*yf*(3-2*yf);
+  const a=ih(xi,yi,s),b=ih(xi+1,yi,s),c=ih(xi,yi+1,s),d=ih(xi+1,yi+1,s);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;}
+
+// ---------- признаки (только из хэша, до рендера) ----------
+const PIECES={
+ map:{W:640,H:400,features(h){const r=stream(h,'features');return{
+   'Палитра':weighted(r,[['охра',5],['ржавчина',3],['болото',3]]),
+   'Луна':weighted(r,[['полная',4],['убывающая',4],['серп',2]]),
+   'Туман':weighted(r,[['редкий',4],['стелющийся',4],['густой',2]]),
+   'Ели по краям':weighted(r,[[0,3],[1,4],[2,3],[3,1]]),
+   'Следов':int(r,4,7)};}},
+ portrait:{W:400,H:400,features(h){const r=stream(h,'features');return{
+   'Капюшон':weighted(r,[['ржавый',4],['болотный',4],['грязно-синий',3]]),
+   'Фонарь':weighted(r,[['тлеющий',3],['ровный',5],['яркий',2]]),
+   'Холод':weighted(r,[['изумрудный',5],['синий',4]]),
+   'Блик в глазу':r()<0.7?'есть':'нет'};}}
+};
+
+// ---------- холсты-заготовки: цвет + карта областей ----------
+let C,I; // ctx цвета и ctx id областей (дизайн-разрешение)
+const path={
+ poly:a=>{const p=new Path2D();a.forEach(([x,y],i)=>i?p.lineTo(x,y):p.moveTo(x,y));p.closePath();return p;},
+ ell:(x,y,rx,ry)=>{const p=new Path2D();p.ellipse(x,y,rx,ry,0,0,Math.PI*2);return p;},
+ rect:(x,y,w,h)=>{const p=new Path2D();p.rect(x,y,w,h);return p;}};
+function fill(id,col,p,a=1){C.globalAlpha=a;C.fillStyle=col;C.fill(p);C.globalAlpha=1;if(id){I.fillStyle=`rgb(${id*16},0,0)`;I.fill(p);}}
+function line(col,w,a,pts){C.globalAlpha=a;C.strokeStyle=col;C.lineWidth=w;C.beginPath();pts.forEach(([x,y],i)=>i?C.lineTo(x,y):C.moveTo(x,y));C.stroke();C.globalAlpha=1;}
+
+// ---------- сцена 1: карта-локация ----------
+const UA=Math.atan2(18.75,37.5),VA=Math.PI-UA; // направления осей u и v на экране
+const P=(u,v)=>[320+(u-v)*37.5,60+(u+v)*18.75];
+const PAL={
+ 'охра':{sky0:'#1b2226',sky1:'#4a4634',far:'#1a221d',meadow:'#283126',ground:'#55603c',moss:'#6d6a3a',earth:'#5a4630',water:'#2b4148',fog:'#a9b1a4',lamp:'#d08a3a',birch:'#a88a3a',grid:'#2c3824'},
+ 'ржавчина':{sky0:'#1e1d22',sky1:'#4e3a2c',far:'#1f1f1b',meadow:'#2e2a22',ground:'#5e553a',moss:'#6a5530',earth:'#6a3f28',water:'#2a3a44',fog:'#b0a898',lamp:'#d47a34',birch:'#b0773a',grid:'#33302a'},
+ 'болото':{sky0:'#141d1e',sky1:'#344236',far:'#141c18',meadow:'#1f2b24',ground:'#45563a',moss:'#58663a',earth:'#4a4430',water:'#223a3e',fog:'#9aaaa2',lamp:'#c9893c',birch:'#8f8a3a',grid:'#25331f'}};
+const MAP={moon:null,seeker:P(5.5,5.5),window:null};
+function spruce(u,v,s){const[x,y]=P(u,v);
+  fill(7,'#2a2018',path.rect(x-2*s,y-8*s,4*s,10*s));
+  for(let i=0;i<4;i++){const w=(28-i*6.5)*s,t=y-(18+i*17)*s-18*s,b=y-(i*17-4)*s;
+    fill(5,'#18241d',path.poly([[x-w,b],[x+w,b],[x,t]]));
+    fill(5,'#2f4636',path.poly([[x-w*0.1,b],[x+w,b],[x,t]]));}}
+function birch(u,v,pal){const[x,y]=P(u,v);
+  fill(7,'#d6cfbb',path.poly([[x-2.5,y],[x+2.5,y],[x+1.5,y-74],[x-1.5,y-74]]));
+  for(let i=0;i<6;i++)fill(10,'#2a2622',path.rect(x-2.5,y-10-i*11,3+(i%2)*2,1.8));
+  fill(6,'#4f5a2c',path.ell(x,y-84,24,30));fill(6,pal.birch,path.ell(x+7,y-90,14,18));fill(6,'#6b7a3a',path.ell(x-9,y-76,12,13));}
+function izba(u,v,w,d,h){
+  const up=([x,y],k=h)=>[x,y-k],A=P(u,v),B=P(u+w,v),Cc=P(u+w,v+d),D=P(u,v+d);
+  fill(14,'#6b4a32',path.poly([D,Cc,up(Cc),up(D)]));            // фасад вдоль u — брёвна
+  fill(15,'#8a5f3c',path.poly([B,Cc,up(Cc),up(B)]));            // торец вдоль v
+  for(let k=6;k<h;k+=7){line('#3a2618',1.2,.7,[up(D,k),up(Cc,k)]);line('#4a3020',1.2,.6,[up(B,k),up(Cc,k)]);}
+  const mB=[(B[0]+Cc[0])/2,(B[1]+Cc[1])/2-h-26],mA=[(A[0]+D[0])/2,(A[1]+D[1])/2-h-26];
+  fill(8,'#3a2a1e',path.poly([up(A),up(B),mB,mA]));             // задний скат
+  fill(15,'#7a5236',path.poly([up(B),up(Cc),mB]));               // фронтон
+  fill(8,'#4e3424',path.poly([up(D),up(Cc),mB,mA]));             // передний скат
+  const[wx,wy]=P(u+w,v+d*0.45);MAP.window=[wx+3,wy-h*0.5];
+  fill(11,'#f0b84a',path.poly([[wx-1,wy-h*0.62],[wx+9,wy-h*0.62-5],[wx+9,wy-h*0.32-5],[wx-1,wy-h*0.32]]));
+  line('#3a2618',1.4,1,[[wx+4,wy-h*0.62-2.5],[wx+4,wy-h*0.32-2.5]]);}
+function sceneMap(F,hash){
+  const pal=PAL[F['Палитра']],r=stream(hash,'layout');
+  const g=C.createLinearGradient(0,0,0,230);g.addColorStop(0,pal.sky0);g.addColorStop(1,pal.sky1);
+  fill(1,g,path.rect(0,0,640,400));
+  // луна
+  const mx=470+r()*120,my=40+r()*28;MAP.moon=[mx,my];
+  fill(2,'#e6dcc0',path.ell(mx,my,20,20));
+  const ph=F['Луна'];if(ph!=='полная'){const o=ph==='серп'?13:7;fill(2,pal.sky0,path.ell(mx-o,my-o*0.3,20,20),0.92);}
+  // дальний ельник — зубчатый силуэт
+  const ridge=[[0,400]];for(let x=0;x<=640;x+=8){ridge.push([x,128+vnoise(x/60,0,7)*30-(ih(x,1,9)<.5?0:18*ih(x,2,9))]);}ridge.push([640,400]);
+  fill(5,pal.far,path.poly(ridge));
+  fill(3,pal.meadow,path.rect(0,190,640,210));
+  // сетка-земля 8×8
+  fill(3,pal.ground,path.poly([P(0,0),P(8,0),P(8,8),P(0,8)]));
+  for(let i=0;i<14;i++){const[x,y]=P(r()*8,r()*8);fill(3,r()<.5?pal.moss:pal.earth,path.ell(x,y,20+r()*40,8+r()*14),.45);}
+  // болотце
+  const pc=[6.7,2.4],pp=[];for(let i=0;i<24;i++){const a=i/24*Math.PI*2,rr=1.15+0.35*vnoise(Math.cos(a)*1.5+3,Math.sin(a)*1.5+3,fnv1a(hash)&255);pp.push(P(pc[0]+Math.cos(a)*rr,pc[1]+Math.sin(a)*rr*0.9));}
+  fill(4,pal.water,path.poly(pp));
+  for(let i=0;i<9;i++){const[x,y]=pp[int(r,0,23)];fill(7,'#3e4a2a',path.rect(x-1,y-10-r()*8,1.6,14));}
+  for(let i=1;i<8;i++){line(pal.grid,2,.95,[P(0,i),P(8,i)]);line(pal.grid,2,.95,[P(i,0),P(i,8)]);}
+  // круг-индикатор искателя
+  const[sx,sy]=MAP.seeker;
+  fill(9,pal.lamp,path.ell(sx,sy,110,55),.32);
+  C.globalAlpha=.55;C.strokeStyle=pal.lamp;C.lineWidth=3;C.beginPath();C.ellipse(sx,sy,150,75,0,0,7);C.stroke();C.globalAlpha=1;
+  // следы прятуна: от круга к забору
+  const n=F['Следов'];for(let i=0;i<n;i++){const t=i/(n-1),u=4.3-t*1.6,v=5.5-t*1.1+(i%2?.12:-.12);const[x,y]=P(u,v);fill(10,'#141a10',path.ell(x,y,5.5,3),.7+t*.3);}
+  // объекты в порядке глубины (u+v)
+  const objs=[
+    {d:1.8,f:()=>spruce(0.6,1.2,1.1)},{d:4.4,f:()=>spruce(1.2,3.2,1)},{d:5.2,f:()=>birch(4.4,0.8,pal)},
+    {d:4.5,f:()=>izba(2,0.6,2.2,1.6,46)},{d:8.8,f:()=>spruce(6.6,2.2,0.9)},{d:12.6,f:()=>birch(7.2,5.4,pal)},{d:8.1,f:()=>spruce(1.5,6.6,1.2)},
+    {d:6.55,f:()=>{const[hx,hy]=P(2.55,4.25);   // прятун за забором
+      fill(10,'#3c4a6a',path.ell(hx,hy-9,10,10));fill(10,'#59668a',path.poly([[hx-7,hy-14],[hx+2,hy-27],[hx+9,hy-15]]));fill(10,'#a08a70',path.ell(hx+3,hy-17,3,3));}},
+    {d:6.7,f:()=>{for(let i=0;i<7;i++){const[x,y]=P(2.1+i*0.25,3.95);fill(7,i%2?'#4a3626':'#3b2c20',path.rect(x-2,y-24,4,24));}
+      line('#4a3626',2,1,[P(2.05,3.95).map((c,i)=>c-(i?9:0)),P(3.65,3.95).map((c,i)=>c-(i?9:0))]);
+      line('#4a3626',2,1,[P(2.05,3.95).map((c,i)=>c-(i?18:0)),P(3.65,3.95).map((c,i)=>c-(i?18:0))]);}},
+    {d:11,f:()=>{ // искатель с фонарём
+      fill(10,'#6a2f25',path.poly([[sx-10,sy],[sx+10,sy],[sx+6,sy-34],[sx-6,sy-34]]));fill(10,'#3a1e18',path.poly([[sx-10,sy],[sx-2,sy],[sx-3,sy-34],[sx-6,sy-34]]));
+      fill(10,'#c9a27a',path.ell(sx,sy-40,6,6));fill(10,'#2a1a14',path.poly([[sx-8,sy-40],[sx,sy-52],[sx+8,sy-40]]));
+      line('#2a1a14',1.5,1,[[sx+8,sy-24],[sx+13,sy-22]]);fill(11,'#ffd27a',path.ell(sx+13,sy-17,4,5));}}];
+  const cand=[[0.3,4.9],[7.6,0.4],[4.4,7.6],[7.7,7.2],[0.3,7.6]];shuffle(r,cand);
+  for(let i=0;i<F['Ели по краям'];i++){const[u,v]=cand[i];objs.push({d:u+v,f:()=>spruce(u,v,0.8+r()*0.3)});}
+  objs.sort((a,b)=>a.d-b.d).forEach(o=>o.f());
+  return pal;}
+const SIZE_MAP={1:1.5,2:.5,3:1,4:.8,5:.55,6:.55,7:.4,8:.7,9:1,10:.3,11:.3,14:.6,15:.6};
+function dirMap(id,x,y,h){
+  switch(id){
+   case 1:return(vnoise(x/90,y/90,h)-.5)*.5;
+   case 2:return Math.atan2(y-MAP.moon[1],x-MAP.moon[0])+Math.PI/2;
+   case 3:case 9:return(vnoise(x/45,y/45,h+1)<.5?UA:VA)+(vnoise(x/20,y/20,h+2)-.5)*.4;
+   case 4:return(vnoise(x/30,y/30,h)-.5)*.12;
+   case 5:return Math.PI/2+(ih(x|0,y|0,h)<.5?-1:1)*1.05;
+   case 6:return ih(x|0,y|0,h+3)*Math.PI;
+   case 7:return Math.PI/2+(vnoise(x/10,y/10,h)-.5)*.2;
+   case 8:case 14:return UA;
+   case 15:return VA;
+   default:return null;}}
+
+// ---------- сцена 2: портрет прятуна ----------
+const POR={c:[205,215]};
+const HOOD={'ржавый':['#5a2a1e','#2a1712'],'болотный':['#34402c','#171e16'],'грязно-синий':['#2f3a52','#151a24']};
+function scenePortrait(F,hash){
+  const cold=F['Холод']==='синий'?['#2c3a4a','#1c2632']:['#2e463e','#1a2a26'];
+  const lamp={'тлеющий':'#9a4a2a','ровный':'#b5532f','яркий':'#d07a38'}[F['Фонарь']];
+  const g=C.createLinearGradient(0,0,400,0);g.addColorStop(0,lamp);g.addColorStop(.45,'#5a4434');g.addColorStop(.75,cold[0]);g.addColorStop(1,cold[1]);
+  fill(1,g,path.rect(0,0,400,400));
+  const[ho,hi]=HOOD[F['Капюшон']];
+  fill(7,'#1e2624',path.poly([[30,400],[115,296],[295,296],[380,400]]));
+  fill(7,ho,path.poly([[30,400],[115,296],[190,296],[150,400]]));
+  fill(16,ho,path.poly([[108,335],[100,175],[148,92],[220,68],[288,108],[308,190],[302,335]]));
+  fill(16,lamp,path.poly([[108,335],[100,175],[148,92],[180,80],[132,170],[128,335]]),.55);
+  fill(16,hi,path.poly([[230,90],[288,108],[308,190],[302,335],[250,330],[262,200]]));
+  fill(17,'#100f0c',path.poly([[128,320],[132,175],[160,120],[215,104],[268,128],[285,200],[280,320]]));
+  fill(18,'#8a6040',path.poly([[150,170],[205,140],[255,160],[265,230],[245,290],[205,315],[165,295],[148,240]]));
+  fill(18,'#a87650',path.poly([[195,146],[224,158],[232,240],[214,306],[190,300],[198,230]]));
+  fill(18,'#dcaa6c',path.poly([[150,170],[205,140],[203,230],[188,300],[165,295],[148,240]]));
+  fill(18,'#3e4a38',path.poly([[228,162],[255,160],[265,230],[245,290],[220,305],[236,240]]));
+  fill(17,'#100f0c',path.poly([[146,172],[205,138],[258,158],[275,118],[220,96],[150,108]]));
+  fill(10,'#3a2418',path.poly([[160,190],[198,184],[196,192],[162,198]]));fill(10,'#231d16',path.poly([[214,186],[248,182],[250,190],[216,194]]));
+  fill(10,'#1b1a17',path.ell(180,208,11,5));fill(10,'#141613',path.ell(230,206,10,5));
+  fill(10,'#7a5236',path.poly([[200,200],[212,250],[196,256]]));line('#f0c88a',2,1,[[200,203],[196,251]]);
+  line('#4a2a20',4,1,[[183,276],[205,270],[227,278]]);
+  line('#2a2016',5,1,[[150,175],[140,230],[160,290]]);line('#2a2016',4,1,[[160,165],[150,210],[168,250]]);
+  return{lamp};}
+const SIZE_POR={1:1.4,7:1,16:.9,17:.7,18:.45,10:.25};
+function dirPor(id,x,y,h){
+  switch(id){
+   case 1:return-0.95+(vnoise(x/70,y/70,h)-.5)*.6;
+   case 7:return Math.PI/2+(vnoise(x/25,y/25,h)-.5)*.35;
+   case 16:case 17:return Math.atan2(y-190,x-205)+Math.PI/2;
+   case 18:return Math.atan2((y-228)*1.4,x-205)+Math.PI/2+(vnoise(x/12,y/12,h)-.5)*.4;
+   default:return null;}}
+
+// ---------- живописец: слои мазков-щетин ----------
+function brush(ctx,x,y,ang,len,wid,c,a,R){
+  const n=Math.max(2,Math.min(9,Math.round(wid*1.1))),cx=Math.cos(ang),sy=Math.sin(ang),nx=-sy,ny=cx,bend=(R(0)-.5)*.5;
+  ctx.lineWidth=wid/n*1.7;
+  for(let i=0;i<n;i++){
+    const o=(n>1?i/(n-1)-.5:0)*wid,j=(R(i+1)-.5)*22,L=len*(.7+R(i+20)*.3),s=(R(i+40)-.5)*len*.15;
+    ctx.strokeStyle=`rgba(${c[0]+j|0},${c[1]+j*.9|0},${c[2]+j*.75|0},${a*(.45+R(i+60)*.55)})`;
+    ctx.beginPath();ctx.moveTo(x-cx*L/2+nx*o+cx*s,y-sy*L/2+ny*o+sy*s);
+    ctx.quadraticCurveTo(x+nx*(o+bend*L),y+ny*(o+bend*L),x+cx*L/2+nx*o,y+sy*L/2+ny*o);ctx.stroke();}}
+function paintLayers(out,W0,H0,hash,dir,SIZE){
+  const px=C.getImageData(0,0,W0,H0).data,ids=I.getImageData(0,0,W0,H0).data,h=fnv1a(hash)&0xffff,order=stream(hash,'strokes');
+  const at=(x,y)=>((y<0?0:y>=H0?H0-1:y|0)*W0+(x<0?0:x>=W0?W0-1:x|0))*4;
+  const lum=(x,y)=>{const i=at(x,y);return px[i]*.3+px[i+1]*.59+px[i+2]*.11;};
+  out.fillStyle='#2a2b24';out.fillRect(0,0,W0,H0); // имприматура
+  const LAYERS=[{g:9,len:26,wid:12,a:.9,edge:0},{g:5,len:15,wid:6.5,a:.85,edge:0},{g:2.8,len:8,wid:3,a:.9,edge:9},{g:1.8,len:4.5,wid:1.6,a:.95,edge:20}];
+  LAYERS.forEach((L,li)=>{
+    const cells=[];for(let y=0;y<H0;y+=L.g)for(let x=0;x<W0;x+=L.g)cells.push(cells.length);
+    const cols=Math.ceil(W0/L.g);shuffle(order,cells);
+    for(const ci of cells){
+      const R=k=>ih(ci,li*1000+k,h);
+      const x=(ci%cols)*L.g+R(900)*L.g,y=Math.floor(ci/cols)*L.g+R(901)*L.g;
+      const gx=lum(x+1.5,y)-lum(x-1.5,y),gy=lum(x,y+1.5)-lum(x,y-1.5),gm=Math.hypot(gx,gy);
+      const id=Math.round(ids[at(x,y)]/16),s=SIZE[id]??.5;
+      if(L.edge&&gm<L.edge&&s>.42)continue;            // мелкие детали получают все слои, крупные — только по краям
+      let ang=dir(id,x,y,h);if(ang==null||(L.edge&&gm>25))ang=Math.atan2(gy,gx)+Math.PI/2;
+      const sc=Math.min(1,s*(li<2?1:1.6)),i=at(x,y),t=.86+.28*vnoise(x/38,y/38,h+5);
+      brush(out,x,y,ang,L.len*sc,L.wid*sc,[px[i]*t,px[i+1]*t,px[i+2]*t],L.a,R);}});}
+function glow(ctx,x,y,r,col,a){const g=ctx.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,col);g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.globalAlpha=a;ctx.globalCompositeOperation='lighter';ctx.fillStyle=g;ctx.fillRect(x-r,y-r,2*r,2*r);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;}
+function finish(out,W0,H0,hash,canvas){
+  const v=out.createRadialGradient(W0/2,H0/2,Math.min(W0,H0)*.35,W0/2,H0/2,Math.max(W0,H0)*.75);
+  v.addColorStop(0,'rgba(8,10,9,0)');v.addColorStop(1,'rgba(8,10,9,.6)');out.fillStyle=v;out.fillRect(0,0,W0,H0);
+  // зерно холста — в пикселях буфера, текстура, не композиция
+  const gw=canvas.width,gh=canvas.height,gr=document.createElement('canvas');gr.width=gw;gr.height=gh;
+  const gc=gr.getContext('2d'),im=gc.createImageData(gw,gh),hh=fnv1a(hash+'grain');
+  for(let y=0;y<gh;y++)for(let x=0;x<gw;x++){const k=(y*gw+x)*4,n=ih(x,y,hh)*.5+vnoise(x/3,y/1.2,hh)*.5;im.data[k]=im.data[k+1]=im.data[k+2]=n*255;im.data[k+3]=255;}
+  gc.putImageData(im,0,0);out.save();out.setTransform(1,0,0,1,0,0);out.globalAlpha=.09;out.globalCompositeOperation='overlay';out.drawImage(gr,0,0);out.restore();}
+
+// ---------- точка входа ----------
+function render(hash){
+  const piece=PIECES[PIECE],W0=piece.W,H0=piece.H,F=piece.features(hash);
+  window.$features=F;
+  const prep=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c.getContext('2d',{willReadFrequently:true});};
+  C=prep(W0,H0);I=prep(W0,H0);
+  const canvas=document.getElementById('c'),Wp=WIDTH,k=Wp/W0;
+  canvas.width=Wp;canvas.height=Math.round(H0*k);canvas.style.width=W0+'px';canvas.style.height=H0+'px';
+  const out=canvas.getContext('2d');out.setTransform(k,0,0,k,0,0);out.lineCap='round';out.globalCompositeOperation='source-over';
+  if(PIECE==='map'){
+    const pal=sceneMap(F,hash);
+    paintLayers(out,W0,H0,hash,dirMap,SIZE_MAP);
+    // туман: длинные прозрачные горизонтальные лессировки
+    const fr=stream(hash,'fog'),dens={'редкий':30,'стелющийся':60,'густой':110}[F['Туман']],low=F['Туман']==='стелющийся';
+    for(let i=0;i<dens;i++){const x=fr()*720-40,y=low?250+fr()**.6*160:120+fr()*280,R=k2=>ih(i,k2,7);
+      brush(out,x,y,(fr()-.5)*.08,120+fr()*200,18+fr()*26,[...pal.fog.match(/\w\w/g).map(s=>parseInt(s,16))],.035+fr()*.04,R);}
+    const[sx,sy]=MAP.seeker,[wx,wy]=MAP.window,[mx,my]=MAP.moon;
+    glow(out,sx+13,sy-17,140,'rgba(210,140,60,.55)',1);glow(out,sx+13,sy-17,26,'rgba(255,220,140,.9)',1);
+    glow(out,wx,wy,70,'rgba(230,160,70,.5)',1);glow(out,mx,my,90,'rgba(200,210,200,.35)',1);
+    brush(out,wx+4,wy,Math.PI/2,12,6,[255,214,120],.9,k2=>ih(1,k2,3));brush(out,sx+13,sy-17,Math.PI/2,7,5,[255,236,170],1,k2=>ih(2,k2,3));
+  }else{
+    const{lamp}=scenePortrait(F,hash);
+    paintLayers(out,W0,H0,hash,dirPor,SIZE_POR);
+    const a={'тлеющий':.45,'ровный':.7,'яркий':1}[F['Фонарь']];
+    glow(out,-20,300,260,'rgba(220,130,60,.45)',a);glow(out,150,220,90,'rgba(240,180,110,.25)',a);
+    glow(out,420,180,220,'rgba(60,110,120,.25)',1);
+    if(F['Блик в глазу']==='есть')brush(out,183,206,0,3,2.4,[250,232,190],1,k2=>ih(3,k2,5));
+  }
+  finish(out,W0,H0,hash,canvas);
+  document.getElementById('cap').textContent=`${PIECE} · ${hash} · `+Object.entries(F).map(([k,v])=>k+': '+v).join(' · ');
+  window.rendered=canvas;document.body.dataset.done=hash;document.dispatchEvent(new CustomEvent('genart:done'));}
+
+const q=new URLSearchParams(location.search);
+const PIECE=q.get('piece')==='portrait'?'portrait':'map';
+const WIDTH=Math.max(200,+(q.get('width')||PIECES[PIECE].W*2));
+let HASH=q.get('hash');
+if(!HASH){HASH='0x'+[...crypto.getRandomValues(new Uint8Array(32))].map(b=>b.toString(16).padStart(2,'0')).join('');q.set('hash',HASH);history.replaceState(null,'','?'+q);} // выбор кадра, не рисование
+window.render=render;render(HASH);
+</script></body></html>

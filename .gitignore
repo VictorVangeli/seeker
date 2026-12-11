@@ -1,0 +1,7 @@
+.omc/
+**/.omc/
+.godot/
+*.import
+.DS_Store
+.unlazy/
+.claude/settings.local.json

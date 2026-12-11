@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Seeker — genart, вид сверху</title>
+<style>
+html,body{margin:0;background:#151817;color:#8f8a7a;font:12px/1.5 Georgia,serif}
+main{padding:16px}canvas{display:block}#cap{margin-top:6px;max-width:800px}
+</style></head><body><main><canvas id="c"></canvas><div id="cap"></div></main>
+<script>
+// Seeker — вид строго сверху (аналог B2 из concept/painterly.html), hash-seeded.
+// URL: ?hash=0x…(64 hex)&time=day|dusk|night&view=seeker(по умолчанию)|hider|debug&width=<px буфера>&zoom=3 (крупный план фигур). Палитру задаёт время суток (DESIGN Q26), hash — только мазки и мелкие вариации. Дизайн-координаты 800×520, клетка 40 (20×13).
+// Фиксированное число мазков, размер мазка масштабируется с холстом. Мазок берёт значения
+// из счётчикового хэша (ячейка, слой) — порядок выборки не связан с растром.
+// Гарантия: тот же хэш → та же картина в одном движке; между браузерами возможны
+// пиксельные отличия сглаживания, композиция и признаки — нет.
+// Расстановка объектов фиксирована (игровое поле B2); от хэша — ветер, туман, берёзы, следы. Цвета ролей — DESIGN Q27, одинаковы всегда.
+
+// ---------- PRNG ----------
+function seedFromHash(hash){
+  const hex=hash.replace(/^0x/i,'').padStart(64,'0').slice(-64),s=new Uint32Array(4);
+  for(let i=0;i<8;i++){const w=parseInt(hex.slice(i*8,i*8+8),16)>>>0;s[i%4]=(Math.imul(s[i%4]^w,0x9e3779b1)+i)>>>0;}
+  if(!(s[0]|s[1]|s[2]|s[3]))s[3]=1;return s;}
+function sfc32([a,b,c,d]){return()=>{a|=0;b|=0;c|=0;d|=0;const t=(((a+b)|0)+d)|0;d=(d+1)|0;a=b^(b>>>9);b=(c+(c<<3))|0;c=(c<<21)|(c>>>11);c=(c+t)|0;return(t>>>0)/4294967296;};}
+function fnv1a(s){let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193);}return h>>>0;}
+function stream(hash,label){const s=seedFromHash(hash),k=fnv1a(label);
+  const m=[0,1,2,3].map(i=>(s[i]^Math.imul(k+i,0x9e3779b1))>>>0);if(!(m[0]|m[1]|m[2]|m[3]))m[3]=1;
+  const r=sfc32(m);for(let i=0;i<12;i++)r();return r;}
+const int=(r,a,b)=>a+Math.floor(r()*(b-a+1));
+const weighted=(r,e)=>{let t=0;for(const[,w]of e)t+=w;let x=r()*t;for(const[v,w]of e){x-=w;if(x<0)return v;}return e[e.length-1][0];};
+const shuffle=(r,xs)=>{for(let i=xs.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[xs[i],xs[j]]=[xs[j],xs[i]];}return xs;};
+function ih(x,y,s){let h=(Math.imul(x|0,374761393)+Math.imul(y|0,668265263)+(s|0))|0;h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967296;}
+function vnoise(x,y,s){const xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi,u=xf*xf*(3-2*xf),v=yf*yf*(3-2*yf);
+  const a=ih(xi,yi,s),b=ih(xi+1,yi,s),c=ih(xi,yi+1,s),d=ih(xi+1,yi+1,s);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;}
+
+// ---------- признаки ----------
+const W0=800,H0=520,CELL=40,cx=c=>c*CELL+CELL/2,SEEK=[12,8];
+function features(h){const r=stream(h,'features');return{
+  'Ветер':weighted(r,[['с запада',4],['с севера',3],['штиль',2]]),
+  'Туман':weighted(r,[['редкий',4],['стелющийся',4],['густой',2]]),
+  'Берёзы':weighted(r,[['зелёные',4],['желтеют',4],['золотые',2]]),
+  'Следов':int(r,4,7)};}
+const rgb=h=>h.match(/\w\w/g).map(s=>parseInt(s,16));
+const mix=(a,b,t)=>{const A=rgb(a),B=rgb(b);return'#'+A.map((v,i)=>Math.round(v+(B[i]-v)*t).toString(16).padStart(2,'0')).join('');};
+// основная палитра (DESIGN Q28): охра с туманом. day — как есть, dusk — та же, но вечереет
+// (затемнение к тёплому тёмно-оливковому, без лилового), night — своя.
+const OCHRE={path:'#6b5a3e',grass:'#45553a',grass2:'#5b6236',grassDk:'#33402a',check:'#1a2214',reed:'#4a5a30',
+  pine:'#2a4232',pine0:'#1b2a20',pine1:'#2a4232',pine2:'#3d5c44',water:'#2b3f45',water2:'#4f6a6a',fog:'#a9b4ad',light:'#d99a45'};
+const dusked=o=>Object.fromEntries(Object.entries(o).map(([k,v])=>[k,k==='light'?v:mix(v,'#14150e',k==='fog'?.32:.22)]));
+const TIME={
+ day:  {...OCHRE,dark:0,shade:'#000000',fogA:1},
+ dusk: {...dusked(OCHRE),dark:.3,shade:'#0e100b',fogA:.85},
+ night:{path:'#2e2a3a',grass:'#263238',pine:'#141c1e',water:'#1f3446',fog:'#5c6478',light:'#ffc46a',dark:.74,shade:'#070a14',fogA:.7}};
+// Q30: светлота (Rec.601) строго растёт — 73 < 102 < 130 < 164 < 206 < 234
+const ROLE={seeker:'#8e2e22',hider:'#4a6a9a',shop:'#ad66a0',trap:'#c9a830',soul:'#a6e0d8',task:'#f2ead6'};
+function palette(t){const T=TIME[t];return{ // вторичные выводятся, если палитра не задала их явно
+  grass2:mix(T.grass,T.fog,.18),grassDk:mix(T.grass,'#000000',.35),water2:mix(T.water,T.fog,.4),reed:mix(T.grass,T.pine,.4),
+  pine0:mix(T.pine,'#000000',.15),pine1:mix(T.pine,T.fog,.12),pine2:mix(T.pine,T.fog,.28),
+  check:mix(T.grass,'#000000',.6),...T,lamp:T.light};}
+const BIRCH={'зелёные':['#5f6e34','#93a050'],'желтеют':['#6b6a30','#b09a44'],'золотые':['#7a6428','#c9a23e']};
+
+// ---------- заготовка: цвет + карта областей ----------
+let C,I;const TREES=[];
+const path={
+ poly:a=>{const p=new Path2D();a.forEach(([x,y],i)=>i?p.lineTo(x,y):p.moveTo(x,y));p.closePath();return p;},
+ ell:(x,y,rx,ry,rot=0)=>{const p=new Path2D();p.ellipse(x,y,rx,ry,rot,0,Math.PI*2);return p;},
+ rect:(x,y,w,h)=>{const p=new Path2D();p.rect(x,y,w,h);return p;},
+ svg:d=>new Path2D(d)};
+function fill(id,col,p,a=1){C.globalAlpha=a;C.fillStyle=col;C.fill(p);C.globalAlpha=1;if(id){I.fillStyle=`rgb(${id*16},0,0)`;I.fill(p);}}
+function line(col,w,a,pts,id){C.globalAlpha=a;C.strokeStyle=col;C.lineWidth=w;const p=new Path2D();pts.forEach(([x,y],i)=>i?p.lineTo(x,y):p.moveTo(x,y));C.stroke(p);C.globalAlpha=1;
+  if(id){I.strokeStyle=`rgb(${id*16},0,0)`;I.lineWidth=w;I.stroke(p);}}
+// id: 3 трава, 4 вода, 5 ель, 6 берёза, 7 забор, 8 скат крыши, 9 круг света, 10 фигуры/детали, 11 свет окна/фонаря, 12 тропа, 13 конёк
+function scene(F,hash,pal){
+  const r=stream(hash,'layout');TREES.length=0;
+  fill(3,pal.grass,path.rect(0,0,W0,H0));
+  for(let i=0;i<22;i++)fill(3,r()<.5?pal.grass2:pal.grassDk,path.ell(r()*W0,r()*H0,30+r()*70,18+r()*40,r()*3),.4);
+  fill(12,pal.path,path.svg('M0 300 C120 280 200 340 330 330 S520 250 800 270 L800 320 C560 300 480 380 330 380 S100 330 0 350Z'));
+  fill(4,pal.water,path.svg('M560 40 C650 20 760 60 770 140 C780 210 690 230 620 200 C560 175 510 90 560 40Z'));
+  line(pal.water2,6,1,[[600,80],[640,72],[675,88],[690,140]],4);
+  for(let i=0;i<14;i++){const a=r()*Math.PI*2,x=665+Math.cos(a)*112,y=125+Math.sin(a)*88;fill(10,pal.reed,path.ell(x,y,2,6,a),.9);}
+  // условная сетка: только шахматный тон, без линий
+  for(let i=0;i<20;i++)for(let j=0;j<13;j++)if((i+j)%2)fill(0,pal.check,path.rect(i*CELL,j*CELL,CELL,CELL),.11);
+  const[lx,ly]=[cx(SEEK[0]),cx(SEEK[1])];
+  const g=C.createRadialGradient(lx,ly,0,lx,ly,150);const L=rgb(pal.light);g.addColorStop(0,`rgba(${L},.7)`);g.addColorStop(.6,`rgba(${L},.3)`);g.addColorStop(1,`rgba(${L},0)`);
+  fill(9,g,path.ell(lx,ly,150,150));
+  line(pal.lamp,4,.6,Array.from({length:65},(_,k)=>[lx+Math.cos(k/64*Math.PI*2)*150,ly+Math.sin(k/64*Math.PI*2)*150]),9);
+  // изба: двускатная крыша сверху, свет из окна на землю
+  const X=4*CELL,Y=2*CELL;
+  fill(10,'#1e1510',path.rect(X+4,Y+6,4*CELL,3*CELL),.6);              // тень
+  fill(10,'#2a1d16',path.rect(X,Y,4*CELL,3*CELL));
+  fill(8,'#7a5236',path.rect(X+6,Y+6,4*CELL-12,1.5*CELL-6));            // северный скат, освещён луной
+  fill(8,'#4f3424',path.rect(X+6,Y+1.5*CELL,4*CELL-12,1.5*CELL-6));
+  line('#a5754a',4,1,[[X+6,Y+1.5*CELL],[X+4*CELL-6,Y+1.5*CELL]],13);
+  fill(10,'#3a2a20',path.rect(X+3*CELL+10,Y+14,16,16));fill(10,'#20160f',path.rect(X+3*CELL+13,Y+17,10,10)); // труба
+  fill(11,'#e8b04a',path.rect(5.5*CELL,5*CELL,CELL,6));
+  fill(11,'#e8b04a',path.poly([[5.5*CELL,5*CELL+6],[5.2*CELL,5*CELL+44],[6.8*CELL,5*CELL+44],[6.5*CELL,5*CELL+6]]),.3);
+  // забор (прятун и искатель — маркеры ролей поверх, см. tokens)
+  line('#3b2c20',3,1,[[3*CELL,7*CELL],[3*CELL+150,7*CELL]],7);
+  for(let i=0;i<7;i++)fill(7,'#5b4330',path.rect(3*CELL+i*22,7*CELL-4,12,8));
+  // следы рисуются поверх тумана войны — см. footprints()
+  // ели и берёзы кронами сверху (размер слегка от хэша)
+  const spr=(x,y,R)=>{R*=.9+r()*.2;TREES.push([x,y,R]);
+    fill(10,'#0f1610',path.ell(x+R*.25,y+R*.3,R,R),.5);
+    fill(5,pal.pine0,path.ell(x,y,R,R));fill(5,pal.pine1,path.ell(x-R*.2,y-R*.2,R*.62,R*.62));fill(5,pal.pine2,path.ell(x-R*.3,y-R*.3,R*.28,R*.28));};
+  const[b0,b1]=BIRCH[F['Берёзы']].map(c=>mix(c,pal.shade,pal.dark*.55)); // берёзы гаснут вместе со временем суток
+  const bir=(x,y,R)=>{R*=.9+r()*.2;fill(10,'#0f1610',path.ell(x+R*.25,y+R*.3,R,R),.45);
+    fill(6,b0,path.ell(x,y,R,R));fill(6,b1,path.ell(x-R*.25,y-R*.25,R*.55,R*.55));fill(7,'#d6cfbb',path.rect(x-2,y-2,4,4));};
+  [[60,60,38],[130,150,30],[40,430,44],[150,480,34],[700,420,40],[760,350,30],[330,470,28],[470,60,26],[60,240,26]].forEach(a=>spr(...a));
+  [[400,190,26],[560,230,30],[250,420,24],[680,300,22]].forEach(a=>bir(...a));
+  return pal;}
+function windAngle(F){return{'с запада':0,'с севера':Math.PI/2,'штиль':Math.PI/4}[F['Ветер']];}
+const SIZE={3:1,4:.8,5:.5,6:.5,7:.3,8:.7,9:1,10:.28,11:.3,12:.9,13:.3};
+function dirFn(F){const wa=windAngle(F),[lx,ly]=[cx(SEEK[0]),cx(SEEK[1])];
+  return(id,x,y,h)=>{switch(id){
+   case 3:return wa+(vnoise(x/70,y/70,h)-.5)*1.6;                 // трава по ветру
+   case 12:return Math.atan2(Math.cos(x/130)*.25,1)+(vnoise(x/30,y/30,h)-.5)*.3; // вдоль тропы
+   case 4:return(vnoise(x/40,y/40,h)-.5)*.25;
+   case 5:{let best=null,bd=1e9;for(const[tx,ty,R]of TREES){const d=Math.hypot(x-tx,y-ty)/R;if(d<bd){bd=d;best=[tx,ty];}}
+     return best?Math.atan2(y-best[1],x-best[0])+(ih(x|0,y|0,h)-.5)*.5:0;} // лапы от ствола
+   case 6:return ih(x|0,y|0,h+3)*Math.PI;
+   case 7:case 13:return 0;
+   case 8:return Math.PI/2+(vnoise(x/12,y/12,h)-.5)*.15;            // доски ската по уклону
+   case 9:return Math.atan2(y-ly,x-lx);
+   default:return null;}};}
+
+// ---------- живописец ----------
+function brush(ctx,x,y,ang,len,wid,c,a,R){
+  const n=Math.max(2,Math.min(9,Math.round(wid*1.1))),cs=Math.cos(ang),sn=Math.sin(ang),nx=-sn,ny=cs,bend=(R(0)-.5)*.5;
+  ctx.lineWidth=wid/n*1.7;
+  for(let i=0;i<n;i++){
+    const o=(n>1?i/(n-1)-.5:0)*wid,j=(R(i+1)-.5)*22,L=len*(.7+R(i+20)*.3),s=(R(i+40)-.5)*len*.15;
+    ctx.strokeStyle=`rgba(${c[0]+j|0},${c[1]+j*.9|0},${c[2]+j*.75|0},${a*(.45+R(i+60)*.55)})`;
+    ctx.beginPath();ctx.moveTo(x-cs*L/2+nx*o+cs*s,y-sn*L/2+ny*o+sn*s);
+    ctx.quadraticCurveTo(x+nx*(o+bend*L),y+ny*(o+bend*L),x+cs*L/2+nx*o,y+sn*L/2+ny*o);ctx.stroke();}}
+function paintLayers(out,hash,dir){
+  const px=C.getImageData(0,0,W0,H0).data,ids=I.getImageData(0,0,W0,H0).data,h=fnv1a(hash)&0xffff,order=stream(hash,'strokes');
+  const at=(x,y)=>((y<0?0:y>=H0?H0-1:y|0)*W0+(x<0?0:x>=W0?W0-1:x|0))*4;
+  const lum=(x,y)=>{const i=at(x,y);return px[i]*.3+px[i+1]*.59+px[i+2]*.11;};
+  out.fillStyle='#2a2b24';out.fillRect(0,0,W0,H0);
+  const LAYERS=[{g:10,len:28,wid:13,a:.9,edge:0},{g:5.5,len:15,wid:6.5,a:.85,edge:0},{g:3,len:8,wid:3,a:.9,edge:8},{g:2,len:4.5,wid:1.6,a:.95,edge:18}];
+  LAYERS.forEach((L,li)=>{
+    const cols=Math.ceil(W0/L.g),cells=[];for(let y=0;y<H0;y+=L.g)for(let x=0;x<W0;x+=L.g)cells.push(cells.length);
+    shuffle(order,cells);
+    for(const ci of cells){
+      const R=k=>ih(ci,li*1000+k,h);
+      const x=(ci%cols)*L.g+R(900)*L.g,y=Math.floor(ci/cols)*L.g+R(901)*L.g;
+      const gx=lum(x+1.5,y)-lum(x-1.5,y),gy=lum(x,y+1.5)-lum(x,y-1.5),gm=Math.hypot(gx,gy);
+      const id=Math.round(ids[at(x,y)]/16),s=SIZE[id]??.5;
+      if(L.edge&&gm<L.edge&&s>.42)continue;
+      let ang=dir(id,x,y,h);if(ang==null||(L.edge&&gm>25))ang=Math.atan2(gy,gx)+Math.PI/2;
+      const sc=Math.min(1,s*(li<2?1:1.6)),i=at(x,y),t=.86+.28*vnoise(x/40,y/40,h+5);
+      brush(out,x,y,ang,L.len*sc,L.wid*sc,[px[i]*t,px[i+1]*t,px[i+2]*t],L.a,R);}});}
+function glow(ctx,x,y,r,col,a){const g=ctx.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,col);g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.globalAlpha=a;ctx.globalCompositeOperation='lighter';ctx.fillStyle=g;ctx.fillRect(x-r,y-r,2*r,2*r);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;}
+
+// ---------- фигуры и маркеры мазками (DESIGN «Иконки», Q31) ----------
+// Силуэт — мазки внутри формы (края рваные, без обводки); тень — серп со стороны от света,
+// блик — серп к свету; под фигурой тёмный рефлекс и падающая тень на землю.
+let T; // контекст для isPointInPath в дизайн-координатах
+const shift=(p,dx,dy)=>{const q=new Path2D();q.addPath(p,new DOMMatrix().translate(dx,dy));return q;};
+function dab(out,inside,bb,col,o){const c=Array.isArray(col)?col:rgb(col),[x0,y0,x1,y1]=bb,n=o.n||40,sd=o.seed;
+  for(let k=0,m=0;k<n*6&&m<n;k++){const x=x0+ih(k,1,sd)*(x1-x0),y=y0+ih(k,2,sd)*(y1-y0);if(!inside(x,y))continue;m++;
+    brush(out,x,y,o.dir?o.dir(x,y,k):ih(k,3,sd)*Math.PI,(o.len||6)*(.7+ih(k,4,sd)*.6),o.wid||2.6,c,o.a??.95,q=>ih(k,q+11,sd));}}
+const inP=p=>(x,y)=>T.isPointInPath(p,x,y);
+function form(out,p,bb,col,lv,seed,o={}){ // основа + тень + блик
+  const sh=o.sh??4,base=inP(p),toL=inP(shift(p,lv[0]*sh,lv[1]*sh)),fromL=inP(shift(p,-lv[0]*sh*1.2,-lv[1]*sh*1.2)),area=o.area??(bb[2]-bb[0])*(bb[3]-bb[1]);
+  dab(out,base,bb,col,{n:Math.round(area/(o.den||9)),seed,dir:o.dir,len:o.len,wid:o.wid});
+  dab(out,(x,y)=>base(x,y)&&!toL(x,y),bb,o.cold?mix(col,o.cold,.5):mix(col,'#000000',.38),{n:Math.round(area/(o.cold?12:22)),seed:seed+1,dir:o.dir,len:o.len,wid:o.wid,a:.85});
+  dab(out,(x,y)=>base(x,y)&&!fromL(x,y),bb,o.warm?mix(col,o.warm,.55):mix(col,'#fff4dc',.3),{n:Math.round(area/(o.warm?14:45)),seed:seed+2,dir:o.dir,len:(o.len||6)*.7,wid:o.warm?1.2:1.4,a:.9});}
+function grounded(out,x,y,rx,ry,lv,seed){ // падающая тень + тёмный рефлекс-подложка
+  const sh=path.ell(x-lv[0]*6,y-lv[1]*6,rx*1.25,ry*1.2),bb=[x-rx*1.6-8,y-ry*1.6-8,x+rx*1.6+8,y+ry*1.6+8];
+  dab(out,inP(sh),bb,'#0c0a08',{n:Math.round(rx*ry/3),seed,len:9,wid:4,a:.28,dir:()=>Math.atan2(lv[1],lv[0])});
+  dab(out,inP(path.ell(x,y,rx*1.08,ry*1.08)),bb,'#0c0a08',{n:Math.round(rx*ry/5),seed:seed+1,len:6,wid:3,a:.5});}
+// ---------- люди строго сверху (DESIGN «Фигуры»): голова, широкие плечи, руки за линией плеч, тень вбок ----------
+// Локальная система: лицом вдоль +x, ang — угол поворота (рад, 0 = восток, по часовой на экране) — в Godot просто поворот.
+const HIDER_AT=[cx(5),cx(6)],HIDER_ANG=Math.PI/2;                   // прятун пригнулся за забором лицом к нему (на юг)
+const SEEK_ANG=Math.atan2(HIDER_AT[1]-cx(SEEK[1]),HIDER_AT[0]-cx(SEEK[0])); // искатель смотрит на прятуна
+const rot=(x,y,ang,[px,py])=>[x+px*Math.cos(ang)-py*Math.sin(ang),y+px*Math.sin(ang)+py*Math.cos(ang)];
+function lanternPos(x=cx(SEEK[0]),y=cx(SEEK[1]),ang=SEEK_ANG){return rot(x,y,ang,[22,10]);}
+function partR(out,x,y,ang,p,Rb,col,lv,sd,o={}){const q=new Path2D();q.addPath(p,new DOMMatrix().translate(x,y).rotate(ang*180/Math.PI));
+  const c=Math.cos(-ang),sn=Math.sin(-ang);let area=0;for(let Y=y-Rb;Y<y+Rb;Y++)for(let X=x-Rb;X<x+Rb;X++)if(T.isPointInPath(q,X+.5,Y+.5))area++; // плотность по реальной площади части
+  form(out,q,[x-Rb,y-Rb,x+Rb,y+Rb],col,lv,sd,{len:4,wid:1.7,den:4.5,sh:2.2,area,...o,dir:o.dir&&((X,Y,k)=>{const dx=X-x,dy=Y-y;return o.dir(dx*c-dy*sn,dx*sn+dy*c,k)+ang;})});}
+function limbR(out,x,y,ang,pts,w,col,sd){const P2=pts.map(pt=>rot(x,y,ang,pt));for(let i=0;i<P2.length-1;i++){const[a,b]=P2[i],[c,d]=P2[i+1];
+  for(let t=0;t<1;t+=.3)brush(out,a+(c-a)*t,b+(d-b)*t,Math.atan2(d-b,c-a),Math.hypot(c-a,d-b)*.55+2,w,rgb(col),.95,q=>ih(i*9+t*30,q,sd));}}
+function castShadow(out,x,y,lv,len,wid,sd){ // тень вбок от света: длинная у стоящего, короткая и широкая у пригнувшегося
+  const a=Math.atan2(-lv[1],-lv[0]),cxs=x-lv[0]*len*.55,cys=y-lv[1]*len*.55,Rb=len+wid;
+  dab(out,inP(path.ell(cxs,cys,len,wid,a)),[cxs-Rb,cys-Rb,cxs+Rb,cys+Rb],'#0c0a08',{n:Math.round(len*wid/2.5),seed:sd,len:8,wid:3.5,a:.32,dir:()=>a});}
+// Живопись фигур — тем же языком, что сцена: мелкие мазки (≈3.5×1.3) идут по форме, края рваные,
+// тёплый контровой свет со стороны источника, холодная тень с другой, складки — 2–3 тёмных мазка.
+const WARM='#ffc878',COLD='#1e2a3c';
+const ellT=(c0,rx,ry)=>(X,Y)=>Math.atan2((X-c0)/(rx*rx),-Y/(ry*ry));          // касательная к овалу — мазок дугой
+const fromC=(c0)=>(X,Y)=>Math.atan2(Y,X-c0);                                    // от макушки наружу
+const FIG={len:3.6,wid:1.3,den:2.6,sh:1.8,warm:WARM,cold:COLD};
+function armR(out,x,y,ang,pts,w0,w1,col,lv,sd){ // рука сужается к кисти; мазки вдоль руки, свет/тень по сторонам
+  const P2=pts.map(pt=>rot(x,y,ang,pt)),segs=[];let L=0;
+  for(let i=0;i<P2.length-1;i++){const d=Math.hypot(P2[i+1][0]-P2[i][0],P2[i+1][1]-P2[i][1]);segs.push([P2[i],P2[i+1],L,d]);L+=d;}
+  let k=0;for(const[[a,b],[c,d],L0,dl]of segs){const ta=Math.atan2(d-b,c-a),nx=-Math.sin(ta),ny=Math.cos(ta),lit=nx*lv[0]+ny*lv[1];
+    for(let u=0;u<dl;u+=.7,k++){const s1=(L0+u)/L,w=w0+(w1-w0)*s1,o=(ih(k,1,sd)-.5)*w,side=Math.sign(o)*Math.sign(lit||1);
+      const c3=Math.abs(o)<w*.25?col:side>0?mix(col,WARM,.45):mix(col,COLD,.5);
+      brush(out,a+(c-a)*u/dl+nx*o,b+(d-b)*u/dl+ny*o,ta+(ih(k,2,sd)-.5)*.3,3.2,1.2,rgb(c3),.95,q=>ih(k,q+5,sd));}}
+  return P2[P2.length-1];}
+function hand(out,[hx,hy],ang,skin,sd){for(let k=0;k<3;k++)brush(out,hx+(ih(k,1,sd)-.5)*1.6,hy+(ih(k,2,sd)-.5)*1.6,ang+(ih(k,3,sd)-.5)*.8,2.6,1.3,skin,1,q=>ih(k,q+4,sd));}
+function folds(out,x,y,ang,pts,col,sd){pts.forEach(([px,py,a],k)=>brush(out,...rot(x,y,ang,[px,py]),a+ang,5.5,1.1,rgb(mix(col,COLD,.65)),.8,q=>ih(k,q,sd)));}
+function headSep(out,x,y,ang,c,r,lv,sd){ // тень от головы на плечах — отделяет голову от плеч
+  const[hx,hy]=rot(x,y,ang,c);dab(out,inP(path.ell(hx-lv[0]*1.8,hy-lv[1]*1.8,r+1.6,r+1.6)),[hx-r-5,hy-r-5,hx+r+5,hy+r+5],mix(COLD,'#000000',.4),{n:22,seed:sd,len:3,wid:1.3,a:.7,dir:(X,Y)=>Math.atan2(Y-hy,X-hx)+Math.PI/2});}
+function figSeeker(out,x,y,ang,lv,col,h){
+  const skin=[214,176,134],[fx,fy]=lanternPos(x,y,ang),d0=Math.hypot(fx-x,fy-y),L=[(fx-x)/d0,(fy-y)/d0]; // свет — от фонаря
+  castShadow(out,x,y,L,24,10,h+80);
+  dab(out,inP(path.ell(x,y,9,16,ang)),[x-17,y-17,x+17,y+17],'#0c0a08',{n:40,seed:h+81,len:4,wid:2.2,a:.4});   // рефлекс
+  partR(out,x,y,ang,path.ell(-6,0,5,13.5),15,mix(col,COLD,.35),L,h+82,{...FIG,dir:ellT(-6,5,13.5)});      // край плаща за плечами
+  const lh=armR(out,x,y,ang,[[1,-13],[5,-16],[9,-15.5]],3.4,1.8,mix(col,COLD,.15),L,h+83);hand(out,lh,ang,skin,h+84); // левая рука опущена
+  partR(out,x,y,ang,path.ell(0,0,7.5,16),17,col,L,h+85,{...FIG,dir:ellT(0,7.5,16)});                       // плечи дугой
+  folds(out,x,y,ang,[[-3,-9,1.3],[-4,5,1.9],[-2,11,2.2]],col,h+86);
+  const rh=armR(out,x,y,ang,[[2,12],[9,13],[17,11]],3.6,1.8,col,L,h+87);hand(out,rh,ang,skin,h+88);        // правая вытянута
+  partR(out,fx,fy,ang,path.ell(0,0,2.6,3.2),5,'#3a2c1e',L,h+89,{...FIG,len:2.4,sh:.6});                    // фонарь
+  brush(out,fx,fy,ang+Math.PI/2,2.6,2.2,[255,232,170],1,q=>ih(3,q,h+90));brush(out,fx-1,fy-1.4,ang,1.2,.8,[255,255,240],1,q=>ih(4,q,h+90)); // пламя, блик на стекле
+  headSep(out,x,y,ang,[-1,0],7,L,h+91);
+  partR(out,x,y,ang,path.ell(-1,0,7,7),9,mix(col,'#000000',.5),L,h+92,{...FIG,dir:fromC(-1),sh:1.6});   // капюшон от макушки
+  partR(out,x,y,ang,path.ell(4.3,0,1.5,2.6),7,'#24140e',L,h+93,{...FIG,len:2,sh:.3});}
+function figHider(out,x,y,ang,lv,col,h){
+  const skin=[196,168,140];
+  castShadow(out,x,y,lv,15,15,h+60);
+  dab(out,inP(path.ell(x,y,13,15,ang)),[x-17,y-17,x+17,y+17],'#0c0a08',{n:44,seed:h+61,len:4,wid:2.2,a:.4});
+  partR(out,x,y,ang,path.ell(-9,0,4,11),14,mix(col,COLD,.35),lv,h+62,{...FIG,dir:ellT(-9,4,11)});          // край плаща
+  partR(out,x,y,ang,path.ell(-3,0,9,13),15,mix(col,COLD,.12),lv,h+63,{...FIG,dir:ellT(-3,9,13)});           // согнутая спина
+  const a1=armR(out,x,y,ang,[[3,-13],[9,-14.5],[15,-10]],3.6,1.8,mix(col,COLD,.1),lv,h+64),a2=armR(out,x,y,ang,[[3,13],[9,14.5],[15,10]],3.6,1.8,mix(col,COLD,.1),lv,h+65);
+  hand(out,a1,ang,skin,h+66);hand(out,a2,ang,skin,h+67);                                                     // ладони на земле
+  partR(out,x,y,ang,path.ell(2,0,6,15),16,col,lv,h+68,{...FIG,dir:ellT(2,6,15)});                            // плечи дугой
+  folds(out,x,y,ang,[[-6,-8,1.2],[-7,4,1.9],[-1,10,2.1]],col,h+69);
+  headSep(out,x,y,ang,[7,0],6.2,lv,h+70);
+  partR(out,x,y,ang,path.ell(7,0,6.2,6.2),14,mix(col,'#000000',.5),lv,h+71,{...FIG,dir:fromC(7),sh:1.6});  // голова вперёд и вниз
+  partR(out,x,y,ang,path.ell(11.5,0,1.2,2.2),14,'#1a1a24',lv,h+72,{...FIG,len:2,sh:.3});}
+// Туман войны (Q29) — сокрытие информации, а не освещение: свет задаёт только время суток.
+// Вне круга лёгкая дымка: чуть ниже контраст и насыщенность, едва заметная пелена цвета тумана; граница мягкая.
+function veil(out,canvas,k,lx,ly,pal){
+  const w=canvas.width,h=canvas.height,t=document.createElement('canvas');t.width=w;t.height=h;const g=t.getContext('2d');
+  g.filter='saturate(.72) contrast(.88) brightness(.8)';g.drawImage(canvas,0,0);g.filter='none'; // ponytail: canvas filter; где его нет — останется только пелена
+  g.setTransform(k,0,0,k,0,0);g.fillStyle=`rgba(${rgb(pal.fog)},.06)`;g.fillRect(0,0,W0,H0);
+  g.globalCompositeOperation='destination-out';const m=g.createRadialGradient(lx,ly,130,lx,ly,185);
+  m.addColorStop(0,'rgba(0,0,0,1)');m.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=m;g.fillRect(0,0,W0,H0);
+  out.save();out.setTransform(1,0,0,1,0,0);out.drawImage(t,0,0);out.restore();}
+// Следы прятуна: у каждого возраст (у круга — свежий, у забора — старый). Искатель видит след,
+// если тот свежий и близко к кругу: видимость = свежесть^1.6 × (1 − расстояние от края круга / 150).
+function footprints(out,F,pal,view,h){
+  const n=F['Следов'],lx=cx(SEEK[0]),ly=cx(SEEK[1]),col=rgb(mix(pal.path,'#000000',.6)),rim=rgb(mix(pal.fog,'#e8f0f0',.25));
+  const dir=Math.atan2(cx(8.3)-cx(6.8),cx(8.6)-cx(5.9)); // шаги ведут к кругу
+  for(let i=0;i<n;i++){const t=i/(n-1),age=Math.min(1,t*.92+ih(i,1,h)*.08),x=cx(8.6-t*2.7),y=cx(8.3-t*1.5+(i%2?.1:-.1));
+    const dist=Math.max(0,Math.hypot(x-lx,y-ly)-150),vis=view==='seeker'?(1-age)**1.6*Math.max(0,1-dist/150):.85;
+    if(vis<.03)continue;const R=k=>q=>ih(i*10+k,q,h+300);
+    const nx=-Math.sin(dir),ny=Math.cos(dir);
+    brush(out,x+nx*2.1,y+ny*2.1,dir,8,1.1,rim,.8*vis,R(3));brush(out,x-nx*2.1,y-ny*2.1,dir,7,1,rim,.5*vis,R(4)); // край вмятины ловит холодный свет
+    brush(out,x,y,dir,7.5,3.4,col,vis,R(1));                                            // стопа
+    brush(out,x+Math.cos(dir)*5.6,y+Math.sin(dir)*5.6,dir+Math.PI/2,3.4,3,col,vis,R(2));}} // носок
+function lightAt(x,y){const[lx,ly]=lanternPos(),wx=6*CELL,wy=5*CELL+20;
+  const v=(ax,ay)=>{const d=Math.hypot(ax-x,ay-y)||1;return[(ax-x)/d,(ay-y)/d];};
+  if(Math.hypot(lx-x,ly-y)<220)return v(lx,ly);if(Math.hypot(wx-x,wy-y)<110)return v(wx,wy);return[-.6,-.8];} // иначе луна с северо-запада
+function tokens(out,hash,pal,view){
+  T=T||document.createElement('canvas').getContext('2d');
+  const h=fnv1a(hash)&0xffff,lx=cx(SEEK[0]),ly=cx(SEEK[1]);
+  // туман войны (Q29): что видит игрок
+  const inLamp=(x,y)=>Math.hypot(x-lx,y-ly)<150;
+  const shows={debug:()=>true,
+    seeker:(role,x,y)=>role==='seeker'||role==='trap'||inLamp(x,y),
+    hider:(role)=>role!=='trap'}[view]||(()=>true);
+  // вне круга фонаря фигуры гаснут вместе с полем (порядок светлоты сохраняется)
+  const tone=(col,x,y)=>inLamp(x,y)?col:mix(col,pal.shade,pal.dark*.3);
+  // ловушка: капкан, металлический блик на зубьях, тлеющая руна, искры
+  const[tx,ty]=[cx(10),cx(10)];
+  if(shows('trap',tx,ty)){const lv=lightAt(tx,ty),col=tone(ROLE.trap,tx,ty);
+    grounded(out,tx,ty,15,15,lv,h+10);
+    for(let k=0;k<4;k++)brush(out,tx+16+k*5,ty+9+k*3,.5,6,2,[40,34,28],.8,q=>ih(k,q,h+19)); // цепь
+    const hole=path.ell(tx,ty,6.5,6.5),bb=[tx-17,ty-17,tx+17,ty+17];
+    const ring=(x,y)=>{const d=Math.hypot(x-tx,y-ty);return d>6.5&&d<11.5;};          // дуга челюстей
+    dab(out,ring,bb,col,{n:60,seed:h+11,len:5,wid:2.4,dir:(x,y)=>Math.atan2(y-ty,x-tx)+Math.PI/2});
+    dab(out,(x,y)=>ring(x,y)&&(x-tx)*lv[0]+(y-ty)*lv[1]<-3,bb,mix(col,'#000000',.4),{n:24,seed:h+12,len:4,wid:2,a:.8});
+    const C2=rgb(col),Cd=rgb(mix(col,'#000000',.45));
+    for(let k=0;k<12;k++){const a=k/12*Math.PI*2,dot=Math.cos(a)*lv[0]+Math.sin(a)*lv[1],R=q=>ih(k,q,h+13); // зубья: мазок наружу
+      brush(out,tx+Math.cos(a)*14,ty+Math.sin(a)*14,a,6,2.6,dot<-.3?Cd:C2,.95,R);
+      if(dot>-.2)brush(out,tx+Math.cos(a)*16,ty+Math.sin(a)*16,a+Math.PI/2,2.2,1.4,[255,246,220],.5+.5*dot,q=>R(q+30));} // блик металла на кончиках
+    dab(out,inP(hole),bb,'#2a241c',{n:14,seed:h+14,len:4,wid:2.2});
+    glow(out,tx,ty,26,'rgba(255,120,40,.45)',1);                                   // тлеющий отсвет
+    [[[-3,-3],[3,3]],[[3,-3],[-3,3]],[[0,-4],[0,4]]].forEach(([[a,b],[c,d]],k)=>brush(out,tx+(a+c)/2,ty+(b+d)/2,Math.atan2(d-b,c-a),Math.hypot(c-a,d-b),1.4,[255,150,70],.9,q=>ih(k,q,h+15))); // руна
+    for(let k=0;k<7;k++){const a=ih(k,1,h+16)*Math.PI*2,r=17+ih(k,2,h+16)*6;  // мерцающие искры
+      brush(out,tx+Math.cos(a)*r,ty+Math.sin(a)*r,a,1+ih(k,3,h+16)*1.5,.9,[255,150+ih(k,4,h+16)*60,70],.2+ih(k,5,h+16)*.5,q=>ih(k,q,h+17));}}
+  // части фигур в локальных координатах (центр клетки = 0,0); фигура ~36 px при клетке 40
+  const part=(x,y,p,b,col,lv,sd,o={})=>form(out,shift(p,x,y),[x+b[0],y+b[1],x+b[2],y+b[3]],col,lv,sd,{len:4.2,wid:1.8,den:5,sh:2.5,...o,dir:o.dir&&((X,Y,k)=>o.dir(X-x,Y-y,k))});
+  const limb=(x,y,pts,w,col,sd)=>{for(let i=0;i<pts.length-1;i++){const[a,b]=pts[i],[c,d]=pts[i+1];
+      for(let t=0;t<1;t+=.34)brush(out,x+a+(c-a)*t,y+b+(d-b)*t,Math.atan2(d-b,c-a),Math.hypot(c-a,d-b)*.6+2,w,rgb(col),.95,q=>ih(i*7+t*20,q,sd));}};
+  const lp=(pts)=>path.poly(pts);
+  // лавка: телега сверху — колёса по бокам, оглобли, кузов, полосатый навес, товар
+  const[sx,sy]=[cx(9),cx(3)];
+  if(shows('shop',sx,sy)){const lv=lightAt(sx,sy),col=tone(ROLE.shop,sx,sy),wood='#5e4128',iron='#2a2018';
+    grounded(out,sx,sy+1,20,16,lv,h+20);
+    limb(sx,sy,[[-5,-11],[-6,-19]],2.2,wood,h+21);limb(sx,sy,[[5,-11],[6,-19]],2.2,wood,h+22);       // оглобли
+    [-1,1].forEach((s1,k)=>{part(sx,sy,path.rect(s1>0?13:-18,-9,5,18),[-19,-10,19,10],iron,lv,h+23+k*3,{dir:()=>Math.PI/2,sh:1.5});
+      for(let j=0;j<4;j++)brush(out,sx+s1*15.5,sy-6+j*4,0,4,1,[70,56,40],.8,q=>ih(j,q,h+29+k));}); // колёса и обод
+    part(sx,sy,path.rect(-13,-11,26,23),[-14,-12,14,13],wood,lv,h+31,{dir:()=>0});                   // кузов
+    const goods=[[-8,6,4,'#b59a6a'],[-1,7,3.4,'#7a8a4a'],[6,6,3.6,'#8a5a3a'],[9,9,2.4,'#c9a23e']];
+    goods.forEach(([gx,gy,r,c],k)=>part(sx,sy,path.ell(gx,gy,r,r*.9),[gx-r-1,gy-r-1,gx+r+1,gy+r+1],c,lv,h+34+k*3,{sh:1.2}));
+    const aw=lp([[-15,-13],[15,-13],[15,1],[-15,1]]);part(sx,sy,aw,[-16,-14,16,2],col,lv,h+50,{dir:()=>Math.PI/2});
+    for(let k=0;k<3;k++){const st=path.rect(sx-11+k*9,sy-13,4,14),C3=mix(col,'#000000',.32);
+      dab(out,inP(st),[sx-12+k*9,sy-14,sx-6+k*9,sy+2],C3,{n:16,seed:h+53+k,dir:()=>Math.PI/2,len:4,wid:1.6,a:.9});}
+    for(let k=0;k<6;k++)brush(out,sx-12.5+k*5,sy+2,0,3.5,2.4,rgb(k%2?mix(col,'#000000',.32):col),.95,q=>ih(k,q,h+57)); // фестон
+    brush(out,sx,sy-6,0,28,1.4,rgb(mix(col,'#fff4dc',.35)),.6,q=>ih(1,q,h+58));}
+  // задача: камень со свитком
+  const[qx,qy]=[cx(15),cx(11)];
+  if(shows('task',qx,qy)){const lv=lightAt(qx,qy),col=tone(ROLE.task,qx,qy),stone=mix(col,'#7e786c',.42);
+    grounded(out,qx,qy+1,18,14,lv,h+40);
+    part(qx,qy,lp([[-17,-3],[-11,-13],[5,-15],[17,-6],[16,8],[3,14],[-14,11]]),[-18,-16,18,15],stone,lv,h+41,{sh:3});
+    for(let k=0;k<4;k++)brush(out,qx-12+k*4,qy+9-k*.6,1.3,4,1.1,[60,54,46],.75,q=>ih(k,q,h+44));   // высеченные знаки
+    part(qx,qy,path.rect(-9,-9,18,12),[-10,-10,10,4],col,lv,h+45,{dir:()=>0,sh:1.5});               // развёрнутый свиток
+    [-1,1].forEach((s1,k)=>part(qx,qy,path.ell(s1*10,-3,2.6,7),[s1*10-3,-11,s1*10+3,5],mix(col,'#8a7a60',.35),lv,h+48+k*3,{dir:()=>Math.PI/2,sh:1}));
+    for(let k=0;k<3;k++)brush(out,qx-1,qy-6+k*3,0,11-k*2,.9,[80,64,48],.8,q=>ih(k,q,h+54)); // строки
+    brush(out,qx+5,qy+1.5,0,2.5,2.4,[122,58,42],.95,q=>ih(1,q,h+55));}                          // печать
+  // прятун и искатель — люди сверху
+  const[hx,hy]=HIDER_AT;
+  if(shows('hider',hx,hy))figHider(out,hx,hy,HIDER_ANG,lightAt(hx,hy),tone(ROLE.hider,hx,hy),h);
+  if(shows('seeker',lx,ly))figSeeker(out,lx,ly,SEEK_ANG,[Math.cos(SEEK_ANG),Math.sin(SEEK_ANG)],ROLE.seeker,h);}
+
+// крупный план фигур: отдельный холст, рендер в z раз крупнее (проверка силуэтов)
+function closeup(z=3){
+  const off=document.createElement('canvas'),[hs,tm]=window.$last;render(hs,tm,'debug',{canvas:off,width:W0*z}); // крупный план — всегда debug, чтобы видеть все фигуры
+  const spots=[[cx(SEEK[0]),cx(SEEK[1])],[cx(5),cx(6)],[cx(10),cx(10)],[cx(9),cx(3)],[cx(15),cx(11)]],S=48;
+  let zc=document.getElementById('zoom');if(!zc){zc=document.createElement('canvas');zc.id='zoom';zc.style.marginTop='10px';document.querySelector('main').appendChild(zc);}
+  zc.width=spots.length*(S*z+8);zc.height=2*S*z+8;zc.style.width=zc.width+'px';const g=zc.getContext('2d');g.fillStyle='#151817';g.fillRect(0,0,zc.width,zc.height);
+  spots.forEach(([x,y],i)=>g.drawImage(off,(x-S/2)*z,(y-S/2)*z,S*z,S*z,i*(S*z+8),0,S*z,S*z));
+  // второй ряд: искатель под 0°, 90°, 180°, 270° — проверка поворота
+  const pal=palette(tm),h=fnv1a(hs)&0xffff;T=T||document.createElement('canvas').getContext('2d');
+  [0,90,180,270].forEach((deg,i)=>{const t=document.createElement('canvas');t.width=t.height=S*z;const o=t.getContext('2d');o.setTransform(z,0,0,z,0,0);o.lineCap='round';
+    o.fillStyle=pal.grass;o.fillRect(0,0,S,S);const a=deg*Math.PI/180;figSeeker(o,S/2-4*Math.cos(a),S/2-4*Math.sin(a),a,[Math.cos(a),Math.sin(a)],ROLE.seeker,h);
+    g.drawImage(t,i*(S*z+8),S*z+8);g.fillStyle='#d8cfb8';g.font='14px Georgia';g.fillText(deg+'°',i*(S*z+8)+6,S*z+26);});
+  return zc;}
+
+// ---------- точка входа ----------
+function render(hash,time=TIME_Q,view=VIEW_Q,target){
+  if(!TIME[time])time='dusk';if(!['seeker','hider','debug'].includes(view))view='seeker';
+  const F=features(hash),pal=palette(time);if(!target){window.$features={'Время':time,'Вид':view,...F};window.$last=[hash,time,view];}
+  const prep=()=>{const c=document.createElement('canvas');c.width=W0;c.height=H0;return c.getContext('2d',{willReadFrequently:true});};
+  C=prep();I=prep();
+  const canvas=target?.canvas||document.getElementById('c'),Wd=target?.width||WIDTH,k=Wd/W0;
+  canvas.width=Wd;canvas.height=Math.round(H0*k);if(!target){canvas.style.width=W0+'px';canvas.style.height=H0+'px';}
+  const out=canvas.getContext('2d');out.setTransform(k,0,0,k,0,0);out.lineCap='round';out.lineJoin='round';
+  scene(F,hash,pal);
+  paintLayers(out,hash,dirFn(F));
+  // туман: широкие прозрачные лессировки по ветру
+  const fr=stream(hash,'fog'),dens={'редкий':25,'стелющийся':50,'густой':95}[F['Туман']],wa=windAngle(F),fc=rgb(pal.fog);
+  for(let i=0;i<dens;i++){const low=F['Туман']==='стелющийся',x=fr()*880-40,y=low?(fr()<.5?300+fr()*100:60+fr()*120):fr()*H0;
+    brush(out,x,y,wa*.25+(fr()-.5)*.15,140+fr()*220,20+fr()*30,fc,(.035+fr()*.04)*pal.fogA,k2=>ih(i,k2,7));}
+  // свет
+  const[lx,ly]=[cx(SEEK[0]),cx(SEEK[1])];
+  // поле вне круга фонаря темнеет по времени суток; ночью круг — главное пятно
+  if(pal.dark){const S=rgb(pal.shade),dg=out.createRadialGradient(lx,ly,110,lx,ly,230);
+    dg.addColorStop(0,`rgba(${S},0)`);dg.addColorStop(1,`rgba(${S},${pal.dark})`);out.fillStyle=dg;out.fillRect(0,0,W0,H0);}
+  if(view==='seeker')veil(out,canvas,k,lx,ly,pal);
+  const L=rgb(pal.light),boost=1+pal.dark*.8;
+  const[gx,gy]=lanternPos();glow(out,gx,gy,170,`rgba(${L},${.32*boost})`,1);glow(out,gx,gy,22,'rgba(255,230,160,.95)',1);
+  glow(out,6*CELL,5*CELL+20,70,`rgba(${L},${.25*boost})`,1);
+  brush(out,6*CELL,5*CELL+3,0,CELL*.9,5,[255,210,120],.9,k2=>ih(1,k2,3));
+  // зона хода: ромб радиусом 2 по манхэттену, чёткие контуры клеток, ближние ярче (интерфейс искателя)
+  if(view!=='hider')for(let i=SEEK[0]-2;i<=SEEK[0]+2;i++)for(let j=SEEK[1]-2;j<=SEEK[1]+2;j++){
+    const d=Math.abs(i-SEEK[0])+Math.abs(j-SEEK[1]);if(!d||d>2)continue;
+    out.fillStyle=`rgba(240,200,130,${d===1?.10:.05})`;out.fillRect(i*CELL+3,j*CELL+3,CELL-6,CELL-6);
+    out.strokeStyle=`rgba(240,215,160,${d===1?.6:.3})`;out.lineWidth=1.5;out.strokeRect(i*CELL+3,j*CELL+3,CELL-6,CELL-6);}
+  footprints(out,F,pal,view,fnv1a(hash)&0xffff);
+  tokens(out,hash,pal,view);
+  // виньетка и зерно холста
+  const v=out.createRadialGradient(W0/2,H0/2,H0*.35,W0/2,H0/2,W0*.62);v.addColorStop(0,'rgba(8,10,9,0)');v.addColorStop(1,'rgba(8,10,9,.55)');
+  out.fillStyle=v;out.fillRect(0,0,W0,H0);
+  const gw=canvas.width,gh=canvas.height,gr=document.createElement('canvas');gr.width=gw;gr.height=gh;
+  const gc=gr.getContext('2d'),im=gc.createImageData(gw,gh),hh=fnv1a(hash+'grain');
+  for(let y=0;y<gh;y++)for(let x=0;x<gw;x++){const q=(y*gw+x)*4,nn=ih(x,y,hh)*.5+vnoise(x/3,y/1.2,hh)*.5;im.data[q]=im.data[q+1]=im.data[q+2]=nn*255;im.data[q+3]=255;}
+  gc.putImageData(im,0,0);out.save();out.setTransform(1,0,0,1,0,0);out.globalAlpha=.09;out.globalCompositeOperation='overlay';out.drawImage(gr,0,0);out.restore();
+  if(target)return canvas;
+  document.getElementById('cap').textContent=`topdown · ${hash} · `+Object.entries(window.$features).map(([k2,v2])=>k2+': '+v2).join(' · ');
+  window.rendered=canvas;document.body.dataset.done=hash;document.dispatchEvent(new CustomEvent('genart:done'));}
+
+const q=new URLSearchParams(location.search);
+const TIME_Q=q.get('time')||'dusk',VIEW_Q=q.get('view')||'seeker',ZOOM_Q=+q.get('zoom')||0;
+const WIDTH=Math.max(200,+(q.get('width')||W0*2));
+let HASH=q.get('hash');
+if(!HASH){HASH='0x'+[...crypto.getRandomValues(new Uint8Array(32))].map(b=>b.toString(16).padStart(2,'0')).join('');q.set('hash',HASH);try{history.replaceState(null,'','?'+q);}catch(e){}} // data:/file: снимок не даёт менять URL
+window.render=render;window.closeup=closeup;render(HASH);if(ZOOM_Q)closeup(ZOOM_Q);
+</script></body></html>

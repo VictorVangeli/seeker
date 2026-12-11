@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Seeker — живописные эскизы</title>
+<style>
+body{margin:0;background:#151817;color:#d8cfb8;font:14px/1.5 Georgia,serif;padding:24px}
+h2{font-weight:normal;margin:24px 0 8px;font-size:18px}
+.row{display:flex;gap:16px;flex-wrap:wrap}
+svg,canvas{display:block;background:#1f2a2b}
+small{color:#8f8a7a}
+</style></head><body>
+<h2>A. SVG-фильтры (рябь + смещение + зерно)</h2>
+<div class="row" id="svgRow"></div>
+<h2>B. Генеративные мазки (seed <span id="seed"></span>)</h2>
+<div class="row"><canvas id="cMap" width="640" height="400"></canvas><canvas id="cPor" width="400" height="400"></canvas></div>
+<h2>B2. Вид сверху, условная сетка</h2>
+<canvas id="cTop" width="800" height="520"></canvas>
+<small>Оба варианта рисуются из одной базовой композиции: карта-локация и портрет прятуна.</small>
+<script>
+// --- базовая композиция ---
+const P=(u,v)=>[320+(u-v)*37.5, 60+(u+v)*18.75];
+const pts=a=>a.map(p=>p.join(',')).join(' ');
+const poly=(a,f,ex='')=>`<polygon points="${pts(a)}" fill="${f}" ${ex}/>`;
+function box(u,v,w,d,h,top,l,r){
+  const up=([x,y])=>[x,y-h];
+  const A=P(u,v),B=P(u+w,v),C=P(u+w,v+d),D=P(u,v+d);
+  return poly([D,C,up(C),up(D)],l)+poly([B,C,up(C),up(B)],r)+poly([up(A),up(B),up(C),up(D)],top);
+}
+function spruce(u,v,s=1){const[x,y]=P(u,v);let o='';
+  for(let i=0;i<3;i++){const w=(26-i*7)*s,t=y-(14+i*18)*s,b=y-(i*18-6)*s;
+    o+=poly([[x-w,b],[x+w,b],[x,t-22*s]],'#1d2b22')+poly([[x-w*0.2,b],[x+w,b],[x,t-22*s]],'#30483a');}
+  return o;}
+function birch(u,v){const[x,y]=P(u,v);
+  return `<rect x="${x-2}" y="${y-70}" width="4" height="70" fill="#d8d2c0"/><ellipse cx="${x}" cy="${y-80}" rx="22" ry="28" fill="#6b7a3a"/><ellipse cx="${x+6}" cy="${y-86}" rx="12" ry="16" fill="#8f9a4a"/>`;}
+function mapSVG(){
+  let s=`<rect width="640" height="400" fill="#1f2a2b"/><rect width="640" height="120" fill="#3a3b30"/><circle cx="560" cy="58" r="22" fill="#e6dcc0"/>`;
+  s+=poly([P(0,0),P(8,0),P(8,8),P(0,8)],'#4a5a3a');
+  s+=poly([P(5,1),P(8,1),P(8,4),P(6,4)],'#2b3f45');
+  for(let i=1;i<8;i++){const a=P(0,i),b=P(8,i),c=P(i,0),d=P(i,8);
+    s+=`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#2f3b28" stroke-width="1.5" opacity=".6"/><line x1="${c[0]}" y1="${c[1]}" x2="${d[0]}" y2="${d[1]}" stroke="#2f3b28" stroke-width="1.5" opacity=".6"/>`;}
+  const [sx,sy]=P(5.5,5.5);
+  s+=`<ellipse cx="${sx}" cy="${sy}" rx="110" ry="55" fill="#c98a3a" opacity=".35"/><ellipse cx="${sx}" cy="${sy}" rx="150" ry="75" fill="none" stroke="#c98a3a" stroke-width="3" opacity=".5"/>`;
+  [[3.6,5.0],[3.3,4.8],[3.0,4.6],[2.8,4.4]].forEach(([u,v],i)=>{const[x,y]=P(u,v);s+=`<ellipse cx="${x}" cy="${y}" rx="5" ry="3" fill="#1c2218" opacity="${.4+i*.15}"/>`;});
+  s+=spruce(0.6,1.2,1.1)+spruce(1.2,3.2)+birch(4.4,0.8)+box(2,0.6,2.2,1.6,46,'#4a2e22','#6b4a32','#8a5f3c');
+  const[wx,wy]=P(4.2,1.3);s+=poly([[wx-4,wy-28],[wx+10,wy-21],[wx+10,wy-9],[wx-4,wy-16]],'#e8b04a');
+  for(let i=0;i<6;i++){const[x,y]=P(2.2+i*0.25,3.9);s+=`<rect x="${x-2}" y="${y-22}" width="4" height="22" fill="#3b2c20"/>`;}
+  const[hx,hy]=P(2.4,4.2);s+=`<ellipse cx="${hx}" cy="${hy-8}" rx="10" ry="9" fill="#3c4a6a"/><circle cx="${hx+3}" cy="${hy-18}" r="5" fill="#7a86a0"/>`;
+  s+=spruce(6.6,2.2,0.9)+birch(7.2,5.4)+spruce(1.5,6.6,1.2);
+  s+=poly([[sx-9,sy],[sx+9,sy],[sx+5,sy-34],[sx-5,sy-34]],'#6a2f25')+`<circle cx="${sx}" cy="${sy-40}" r="6" fill="#c9a27a"/><circle cx="${sx+12}" cy="${sy-18}" r="4" fill="#ffd27a"/>`;
+  s+=`<ellipse cx="160" cy="300" rx="180" ry="30" fill="#9aa6a0" opacity=".12"/><ellipse cx="480" cy="330" rx="160" ry="24" fill="#9aa6a0" opacity=".1"/>`;
+  return s;}
+function porSVG(){return `<rect width="400" height="400" fill="#3d4b46"/><polygon points="0,0 230,0 120,400 0,400" fill="#b5532f"/>
+<polygon points="40,400 120,300 290,300 370,400" fill="#2a3533"/><polygon points="170,300 235,300 250,400 150,400" fill="#8a6444"/>
+<polygon points="110,330 105,170 150,90 220,70 285,110 305,190 300,330" fill="#1f2826"/>
+<polygon points="150,170 205,140 255,160 265,230 245,290 205,315 165,295 148,240" fill="#a8774d"/>
+<polygon points="150,170 205,140 200,230 185,300 165,295 148,240" fill="#d9a86a"/>
+<polygon points="230,165 255,160 265,230 245,290 220,305 235,240" fill="#4f5a3e"/>
+<polygon points="150,170 205,140 255,160 285,110 220,85 150,100" fill="#151c1a"/>
+<polygon points="160,190 198,184 196,192 162,198" fill="#3a2418"/><polygon points="214,186 248,182 250,190 216,194" fill="#2a241c"/>
+<ellipse cx="180" cy="208" rx="11" ry="5" fill="#1b1a17"/><ellipse cx="230" cy="206" rx="10" ry="5" fill="#141613"/><circle cx="183" cy="207" r="2" fill="#f3e2b8"/>
+<polygon points="200,200 212,250 196,256" fill="#7a5236"/><line x1="200" y1="202" x2="196" y2="252" stroke="#f0c88a" stroke-width="2"/>
+<path d="M183 276 Q205 268 227 278" stroke="#4a2a20" stroke-width="4" fill="none"/>
+<path d="M150 175 Q140 230 160 290 M160 165 Q150 210 168 250" stroke="#2a2016" stroke-width="5" fill="none"/>`;}
+// --- A: SVG-фильтры ---
+const filt=`<defs><filter id="paint" x="-5%" y="-5%" width="110%" height="110%">
+<feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="3" seed="7" result="n"/>
+<feDisplacementMap in="SourceGraphic" in2="n" scale="16" xChannelSelector="R" yChannelSelector="G" result="d"/>
+<feTurbulence type="fractalNoise" baseFrequency="0.02 0.25" numOctaves="2" seed="3" result="s"/>
+<feDisplacementMap in="d" in2="s" scale="6" xChannelSelector="G" yChannelSelector="R" result="d2"/>
+<feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" seed="9" result="g"/>
+<feColorMatrix in="g" type="matrix" values="0 0 0 0 0.5  0 0 0 0 0.45  0 0 0 0 0.38  0 0 0 0.35 0" result="g2"/>
+<feComposite in="g2" in2="d2" operator="in" result="g3"/>
+<feBlend in="g3" in2="d2" mode="multiply"/></filter></defs>`;
+const wrap=(w,h,c)=>`<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">${filt}<g filter="url(#paint)">${c}</g></svg>`;
+document.getElementById('svgRow').innerHTML=wrap(640,400,mapSVG())+wrap(400,400,porSVG());
+// --- B: генеративные мазки ---
+const SEED=Number(new URLSearchParams(location.search).get('seed')||1917);
+document.getElementById('seed').textContent=SEED;
+function rng(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function paint(canvas,svgInner,after){
+  const w=canvas.width,h=canvas.height,img=new Image();
+  img.onload=()=>{
+    const off=document.createElement('canvas');off.width=w;off.height=h;const o=off.getContext('2d');o.drawImage(img,0,0);
+    const px=o.getImageData(0,0,w,h).data,ctx=canvas.getContext('2d'),R=rng(SEED);
+    const at=(x,y)=>{x=Math.max(0,Math.min(w-1,x|0));y=Math.max(0,Math.min(h-1,y|0));const i=(y*w+x)*4;return[px[i],px[i+1],px[i+2]];};
+    const lum=(x,y)=>{const c=at(x,y);return c[0]*.3+c[1]*.59+c[2]*.11;};
+    ctx.fillStyle='#2a2b24';ctx.fillRect(0,0,w,h);
+    // ponytail: случайная раскладка мазков, без stratified sampling — для эскиза хватает
+    for(const [n,len,wid,edgeOnly] of [[w*h/60,26,12,false],[w*h/22,14,6,false],[w*h/10,7,2.5,true]]){
+      for(let k=0;k<n;k++){
+        const x=R()*w,y=R()*h,gx=lum(x+2,y)-lum(x-2,y),gy=lum(x,y+2)-lum(x,y-2),g=Math.hypot(gx,gy);
+        if(edgeOnly&&g<12)continue;
+        const ang=g>4?Math.atan2(gy,gx)+Math.PI/2:Math.sin(x*0.01+SEED)*0.8+R()*0.6;
+        const c=at(x,y),j=(R()-.5)*28;
+        ctx.strokeStyle=`rgba(${c[0]+j},${c[1]+j*.8},${c[2]+j*.6},${0.75+R()*0.25})`;
+        ctx.lineWidth=wid*(0.6+R()*0.8);ctx.lineCap='round';
+        const l=len*(0.5+R());ctx.beginPath();ctx.moveTo(x-Math.cos(ang)*l/2,y-Math.sin(ang)*l/2);
+        ctx.quadraticCurveTo(x+(R()-.5)*wid,y+(R()-.5)*wid,x+Math.cos(ang)*l/2,y+Math.sin(ang)*l/2);ctx.stroke();
+      }}
+    if(after)after(ctx);
+    document.body.dataset[canvas.id]='done';
+  };
+  img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${svgInner}</svg>`);
+}
+const C=40; // клетка
+const cx=(c)=>c*C+C/2;
+function topSVG(){
+  let s=`<defs><radialGradient id="lamp"><stop offset="0" stop-color="#e0a24a" stop-opacity=".75"/><stop offset=".6" stop-color="#b97a36" stop-opacity=".35"/><stop offset="1" stop-color="#b97a36" stop-opacity="0"/></radialGradient></defs>`;
+  s+=`<rect width="800" height="520" fill="#3e4c33"/>`;
+  s+=`<path d="M0 300 C120 280 200 340 330 330 S520 250 800 270 L800 320 C560 300 480 380 330 380 S100 330 0 350Z" fill="#6b5a3e"/>`;
+  s+=`<path d="M560 40 C650 20 760 60 770 140 C780 210 690 230 620 200 C560 175 510 90 560 40Z" fill="#2b3f45"/><path d="M600 80 C650 70 700 100 690 140" stroke="#4f6a6a" stroke-width="6" fill="none"/>`;
+  for(let i=0;i<20;i++)for(let j=0;j<13;j++)if((i+j)%2)s+=`<rect x="${i*C}" y="${j*C}" width="${C}" height="${C}" fill="#1a2214" opacity=".12"/>`;
+  const [lx,ly]=[cx(12),cx(8)];
+  s+=`<circle cx="${lx}" cy="${ly}" r="150" fill="url(#lamp)"/><circle cx="${lx}" cy="${ly}" r="150" fill="none" stroke="#d99a45" stroke-width="4" opacity=".55"/>`;
+  // изба: крыша двускатная сверху
+  s+=`<rect x="${4*C}" y="${2*C}" width="${4*C}" height="${3*C}" fill="#2a1d16"/><rect x="${4*C+6}" y="${2*C+6}" width="${4*C-12}" height="${1.5*C-6}" fill="#7a5236"/><rect x="${4*C+6}" y="${3.5*C}" width="${4*C-12}" height="${1.5*C-6}" fill="#4f3424"/><line x1="${4*C+6}" y1="${3.5*C}" x2="${8*C-6}" y2="${3.5*C}" stroke="#a5754a" stroke-width="4"/>`;
+  s+=`<rect x="${7*C+10}" y="${2*C+14}" width="16" height="16" fill="#3a2a20"/><rect x="${5.5*C}" y="${5*C}" width="${C}" height="6" fill="#e8b04a"/><path d="M${5.5*C} ${5*C+6} L${5.2*C} ${5*C+40} L${6.8*C} ${5*C+40} L${6.5*C} ${5*C+6}Z" fill="#e8b04a" opacity=".22"/>`;
+  // забор + прятун
+  for(let i=0;i<7;i++)s+=`<rect x="${3*C+i*22}" y="${7*C-4}" width="12" height="8" fill="#5b4330"/>`;
+  s+=`<line x1="${3*C}" y1="${7*C}" x2="${3*C+150}" y2="${7*C}" stroke="#3b2c20" stroke-width="3"/>`;
+  s+=`<ellipse cx="${cx(5)}" cy="${cx(6)+4}" rx="19" ry="14" fill="#33405e"/><circle cx="${cx(5)}" cy="${cx(6)-2}" r="10" fill="#7a86a0"/><circle cx="${cx(5)-3}" cy="${cx(6)-5}" r="4" fill="#a8b2c4"/>`;
+  [[8.6,8.3],[8.0,7.9],[7.3,7.5],[6.6,7.1],[5.9,6.8]].forEach(([a,b],i)=>s+=`<ellipse cx="${cx(a)}" cy="${cx(b)}" rx="5" ry="3.5" fill="#1c2218" opacity="${.35+i*.13}" transform="rotate(-30 ${cx(a)} ${cx(b)})"/>`);
+  // искатель с фонарём
+  s+=`<ellipse cx="${lx}" cy="${ly}" rx="15" ry="11" fill="#6a2f25"/><circle cx="${lx}" cy="${ly-2}" r="7" fill="#3a1d18"/><circle cx="${lx+16}" cy="${ly+6}" r="5" fill="#ffd27a"/>`;
+  // ели и берёзы сверху
+  const spr=(x,y,r)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="#1b2a20"/><circle cx="${x-r*.2}" cy="${y-r*.2}" r="${r*.62}" fill="#2a4232"/><circle cx="${x-r*.3}" cy="${y-r*.3}" r="${r*.28}" fill="#3d5c44"/>`;
+  const bir=(x,y,r)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="#5f6e34"/><circle cx="${x-r*.25}" cy="${y-r*.25}" r="${r*.55}" fill="#93a050"/>`;
+  [[60,60,38],[130,150,30],[40,430,44],[150,480,34],[700,420,40],[760,350,30],[330,470,28],[470,60,26],[60,240,26]].forEach(a=>s+=spr(...a));
+  [[400,190,26],[560,230,30],[250,420,24],[680,300,22]].forEach(a=>s+=bir(...a));
+  s+=`<ellipse cx="200" cy="380" rx="220" ry="40" fill="#a9b4ad" opacity=".14"/><ellipse cx="640" cy="120" rx="180" ry="50" fill="#a9b4ad" opacity=".12"/>`;
+  return s;}
+paint(document.getElementById('cTop'),topSVG(),ctx=>{ // сетка видна только в зоне хода искателя (2 клетки), дальше — лишь шахматный тон под краской
+  const [si,sj]=[12,8];ctx.lineWidth=1.5;
+  for(let i=si-2;i<=si+2;i++)for(let j=sj-2;j<=sj+2;j++){const d=Math.abs(i-si)+Math.abs(j-sj);if(!d||d>2)continue;
+    ctx.strokeStyle=`rgba(240,215,160,${d===1?.45:.25})`;ctx.strokeRect(i*C+3,j*C+3,C-6,C-6);}
+});
+paint(document.getElementById('cMap'),mapSVG());paint(document.getElementById('cPor'),porSVG());
+</script></body></html>
