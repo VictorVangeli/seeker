@@ -735,6 +735,7 @@ static func build_match(seed_value: int, time := "dusk", mode := "team", weather
 	for c in SHOPS:
 		mm.set_shop(c, SHOPS[c])
 	mm.set_flags(flags)
+	mm.scout()
 	return mm
 
 

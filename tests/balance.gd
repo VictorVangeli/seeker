@@ -15,7 +15,7 @@ func _init() -> void:
 	var weather_only: String = args[1] if args.size() > 1 else ""
 	var st := {seeker_wins = 0, task_wins = 0, victim_wins = 0, encounters = 0, caught = 0, stunned = 0, escaped = 0,
 		by_hider = 0, spirit_lost = 0, searches = 0, search_hits = 0, snared = 0, sprints = 0, zero_enc = 0,
-		turns = 0, seen_turns = 0, seeker_turns = 0, band = {"рядом": 0, "близко": 0, "далеко": 0}, tasks = 0, items_bought = 0}
+		turns = 0, seen_turns = 0, seeker_turns = 0, band = {"рядом": 0, "близко": 0, "далеко": 0}, tasks = 0, items_bought = 0, fires = 0, fires_ok = 0, doused = 0, forks = 0, douse_wins = 0}
 	var by_w := {}
 	var choices := {}
 	for sd in n:
@@ -36,6 +36,22 @@ func _init() -> void:
 						st.band[v.band] += 1
 						if v.others.any(func(o): return o.role == Match.Role.HIDER and not o.caught):
 							st.seen_turns += 1
+						var fire: Array = v.tasks.filter(func(t): return t.done)
+						for t in fire:
+							if t.burn == Match.HOLD - 1:          # огонь только что загорелся
+								st.fires += 1
+								st.fires_ok += 1 if t.eta <= t.burn else 0
+						# развилка: к каждому из двух огней успеть можно, к обоим — нет
+						var sp: int = m.speed(m.players[p.id], true)
+						var fork := false
+						for a in fire:
+							for b in fire:
+								if a.pos < b.pos and a.eta <= a.burn and b.eta <= b.burn:
+									var ab: int = a.eta + ceili(float(m.grid.travel(a.pos, b.pos)) / sp)
+									var ba: int = b.eta + ceili(float(m.grid.travel(b.pos, a.pos)) / sp)
+									if ab > b.burn and ba > a.burn:
+										fork = true
+						st.forks += 1 if fork else 0
 					var o := Bots.hider_order(m, p.id, rng) if role == Match.Role.HIDER else Bots.seeker_order(m, p.id, rng)
 					st.items_bought += 1 if o.has("buy") else 0
 					st.sprints += 1 if o.get("sprint", false) else 0
@@ -47,6 +63,8 @@ func _init() -> void:
 		st.search_hits += m.events.filter(func(e): return e.begins_with("обыск:") and not e.ends_with("пусто")).size()
 		st.snared += m.events.filter(func(e): return e.ends_with("попал в силок")).size()
 		st.spirit_lost += m.events.filter(func(e): return e.contains("теряет дух")).size()
+		st.doused += m.doused
+		st.douse_wins += 1 if m.win_reason.contains("потушено") else 0
 		var w: Dictionary = by_w.get(m.weather, {n = 0, s = 0})
 		w.n += 1
 		if m.winner == Match.Role.SEEKER:
@@ -72,6 +90,7 @@ func _init() -> void:
 	print("исходы встреч: пойман %s · оглушён %s · сбежал %s" % [pc.call(st.caught, st.encounters), pc.call(st.stunned, st.encounters), pc.call(st.escaped, st.encounters)])
 	print("обысков %.2f (находок %.2f) · силков сработало %.2f · рывков %.2f за партию" % [float(st.searches) / n, float(st.search_hits) / n, float(st.snared) / n, float(st.sprints) / n])
 	print("искатель видит прятуна в %s ходов · круг: рядом %s · близко %s · далеко %s" % [pc.call(st.seen_turns, st.seeker_turns), pc.call(st.band["рядом"], st.seeker_turns), pc.call(st.band["близко"], st.seeker_turns), pc.call(st.band["далеко"], st.seeker_turns)])
+	print("огней %.2f за партию · успеть можно к %d%% · потушено %.2f · побед тушением %d%% · развилок %.2f за партию" % [float(st.fires) / n, roundi(100.0 * st.fires_ok / maxi(1, st.fires)), float(st.doused) / n, roundi(100.0 * st.douse_wins / n), float(st.forks) / n])
 	print("задач за партию %.2f · покупок %.2f · средняя длина %.1f хода" % [float(st.tasks) / n, float(st.items_bought) / n, float(st.turns) / n])
 	print("искатель побеждает по условиям: %s" % ", ".join(by_w.keys().map(func(k): return "%s %s" % [k, pc.call(by_w[k].s, by_w[k].n)])))
 	print("выборы на встречах (искатель/прятун): %s" % JSON.stringify(choices))

@@ -25,7 +25,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -60,6 +60,7 @@ func new_match(seed_value := 7) -> Match:
 	m.add_player("S", Match.Role.SEEKER, Vector2i(0, 0))
 	m.add_player("H", Match.Role.HIDER, Vector2i(10, 10))
 	m.players.H.relic = 99         # свечи — отдельной проверкой relics
+	m.reveal_all = true            # скрытые камни — отдельной проверкой
 	return m
 
 
@@ -751,6 +752,49 @@ func t_stones() -> void:
 	var rr := new_match()
 	rr.set_relics([Vector2i(1, 1), Vector2i(2, 2), Vector2i(3, 3)])
 	ok(rr.relics.size() == 3 and not str(rr.view_for("S")).contains("relics"), "тайники скрыты от игроков")
+
+
+func t_analysis() -> void:
+	# камни и лавки скрыты, пока команда их не увидит
+	var m := Match.new(field(), 1, "dusk", "team", "ясно")
+	m.add_player("S", Match.Role.SEEKER, Vector2i(0, 0))
+	m.add_player("H", Match.Role.HIDER, Vector2i(10, 10))
+	m.set_tasks([Vector2i(11, 10), Vector2i(1, 1), Vector2i(6, 6)])
+	m.set_shop(Vector2i(0, 1), Match.Role.SEEKER)
+	ok(m.view_for("S").tasks.is_empty() and m.view_for("S").shops.is_empty(), "до разведки камней и лавок не видно")
+	m.scout()
+	ok(m.view_for("S").tasks.map(func(t): return t.pos) == [Vector2i(1, 1)] and m.view_for("S").shops == [Vector2i(0, 1)], "искатель увидел камень и лавку в свете фонаря")
+	ok(m.view_for("H").tasks.map(func(t): return t.pos) == [Vector2i(11, 10)], "прятуны знают только свой найденный камень")
+	m.tasks[0].done = true
+	m.tasks[0].lit = 1
+	ok(m.view_for("S").tasks.any(func(t): return t.pos == Vector2i(11, 10) and t.done), "горящий камень видят все")
+	# время пути до огня
+	var e: Dictionary = m.view_for("S").tasks.filter(func(t): return t.done)[0]
+	ok(e.eta == ceili(float(m.grid.travel(Vector2i(0, 0), Vector2i(11, 10))) / m.speed(m.players.S, true)) and e.eta > 0, "у огня видно, за сколько ходов дойти: %d" % e.eta)
+	# победа тушением
+	var d := new_match()
+	d.set_tasks([Vector2i(10, 9), Vector2i(9, 10), Vector2i(11, 9)])
+	d.doused = Match.DOUSE_WIN - 1
+	d.tasks[0].done = true
+	d.tasks[0].lit = 1
+	d.players.S.pos = Vector2i(10, 8)
+	d.players.H.pos = Vector2i(11, 11)
+	d.submit("H", {})
+	d.submit("S", {move = Vector2i(10, 9), douse = true})
+	ok(d.phase == Match.Phase.OVER and d.winner == Match.Role.SEEKER and d.win_reason.contains("потушено"), "потушил %d огня — победа искателя" % Match.DOUSE_WIN)
+	# свеча у старта каждого прятуна
+	var r := Match.new(field(), 4, "dusk", "team", "ясно")
+	r.add_player("S", Match.Role.SEEKER, Vector2i(0, 0))
+	r.add_player("H", Match.Role.HIDER, Vector2i(10, 10))
+	r.add_player("H2", Match.Role.HIDER, Vector2i(2, 10))
+	var spots: Array = []
+	for y in 12:
+		for x in 12:
+			spots.append(Vector2i(x, y))
+	r.set_relics(spots)
+	ok(["H", "H2"].all(func(id): return r.relics.any(func(x): return Grid.dist(x.pos, r.players[id].pos) <= 4)), "у каждого старта прятуна свеча в 2–4 клетках")
+	ok(r.voices_for("H").any(func(x): return x.skill == "Чутьё"), "чутьё ведёт к свече с первого хода")
+	ok(r.voices_for("S").any(func(x): return x.skill == "Чутьё охотника"), "у искателя первая улика в начале партии")
 
 
 func t_terrain() -> void:

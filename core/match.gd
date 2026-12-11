@@ -21,7 +21,8 @@ const ZONE_RADII := [99, 8, 7, 6, 6]   # радиус зоны-круга в р�
 const RELOCATE := 1
 const TASKS_TO_WIN := 3     # столько камней нужно освятить
 const SEAL := 2            # потушенный камень столько ходов нельзя зажечь
-const HOLD := 3            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
+const DOUSE_WIN := 3       # столько потушенных огней — победа искателя: тушение тоже ведёт к победе
+const HOLD := 4            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
 const RELICS := 9          # свечей-реликвий в тайниках; без свечи обряд не начать
 const BARK := 2            # собака лает, если кто-то закончил фазу в стольких шагах от будки
 const TASK_WORK := 1      # обряд — столько ходов подряд стоять у камня с приказом ritual; каждый ход слышно
@@ -71,6 +72,10 @@ var tasks: Array = []
 var shops := {}
 var zone_center := Vector2i(6, 6)
 var tasks_done := 0         # сколько камней освящено
+var doused := 0             # сколько огней потушил искатель
+var reveal_all := false     # проверки: камни и лавки известны сразу
+var known := {}             # роль -> {клетка: true} — найденные камни и лавки команды
+var explored := {}          # роль -> {клетка: true} — разведанные клетки команды
 var relics: Array = []      # тайники со свечами {pos}
 var dug: Array = []         # пустые поиски прятунов {pos, turn}
 var kennels: Array = []     # будки с собаками
@@ -130,11 +135,44 @@ func set_tasks(cells: Array) -> void:
 	tasks = cells.map(func(c): return {pos = c, done = false, holy = false, work = 0, by = "", sealed = 0, lit = 0})
 
 
+## Разведка: всё в радиусе фонаря (искатель) или чутья (прятун) — команда знает клетку, камень и лавку на ней.
+func scout() -> void:
+	for p in players.values():
+		if p.caught:
+			continue
+		var r: int = lamp_radius(p) if p.role == Role.SEEKER else sense_radius(p) + 1
+		var ex: Dictionary = explored.get_or_add(p.role, {})
+		var kn: Dictionary = known.get_or_add(p.role, {})
+		for y in range(p.pos.y - r, p.pos.y + r + 1):
+			for x in range(p.pos.x - r, p.pos.x + r + 1):
+				var c := Vector2i(x, y)
+				if Grid.dist(c, p.pos) <= r and grid.inside(c):
+					ex[c] = true
+					if shops.has(c) or tasks.any(func(t): return t.pos == c):
+						kn[c] = true
+
+
+func is_known(role: int, c: Vector2i) -> bool:
+	return reveal_all or known.get(role, {}).has(c)
+
+
+## Сколько ходов p идти до клетки (с рывком, если хватает сил).
+func eta(p: Dictionary, to: Vector2i) -> int:
+	var sp := speed(p, p.stamina >= SPRINT_COST)
+	return ceili(float(grid.travel(p.pos, to)) / maxi(1, sp))
+
+
 ## Тайники: RELICS клеток из кандидатов (стога, бурелом, кроны) — по зерну партии.
 func set_relics(cells: Array) -> void:
 	var pool := cells.duplicate()
 	relics = []
-	for i in mini(RELICS, pool.size()):
+	for h in players.values().filter(func(q): return q.role == Role.HIDER):   # у каждого старта — свеча в 2–4 клетках
+		var near: Array = pool.filter(func(c): return Grid.dist(c, h.pos) >= 2 and Grid.dist(c, h.pos) <= 4)
+		if not near.is_empty():
+			var c: Vector2i = near[rng.randi() % near.size()]
+			relics.append({pos = c})
+			pool.erase(c)
+	for i in mini(RELICS - relics.size(), pool.size()):
 		relics.append({pos = pool.pop_at(rng.randi() % pool.size())})
 
 
@@ -558,6 +596,8 @@ func _resolve_hiders() -> void:
 					t.by = ""
 					t.work = 0
 					h.relic -= 1
+					for role in [Role.SEEKER, Role.HIDER]:
+						known.get_or_add(role, {})[t.pos] = true
 					h.coins += 2
 					h.points += 3
 					events.append("%s зажёг камень — %d хода до освящения" % [h.id, HOLD])
@@ -640,7 +680,8 @@ func _resolve_seekers() -> void:
 					t.sealed = turn + SEAL
 					tasks_done = tasks.filter(func(x): return x.done).size()
 					s.coins += 1
-					events.append("%s потушил камень" % s.id)
+					doused += 1
+					events.append("%s потушил камень (%d из %d)" % [s.id, doused, DOUSE_WIN])
 		# обыск (M5)
 		if o.has("search"):
 			var found := false
@@ -671,6 +712,7 @@ func _end_turn() -> void:
 			t.holy = true
 			events.append("камень освящён")
 	tasks_done = tasks.filter(func(x): return x.holy).size()
+	scout()
 	tracks = tracks.filter(func(t): return turn - t.turn < t.life)
 	for h in _active(Role.HIDER):
 		h.points += 1
@@ -681,6 +723,8 @@ func _end_turn() -> void:
 		s.coins += 1
 	if _active(Role.HIDER).is_empty():
 		_finish(Role.SEEKER, "пойманы все прятуны")
+	elif doused >= DOUSE_WIN:
+		_finish(Role.SEEKER, "потушено %d огня" % doused)
 	elif tasks_done >= TASKS_TO_WIN:
 		_finish(Role.HIDER, "освящено %d камня" % tasks_done)
 	elif turn >= MAX_TURNS:
@@ -805,6 +849,10 @@ func voices_for(id: String) -> Array:
 				var close := Grid.dist(h.pos, me.pos) <= 4
 				out.append({skill = "Нюх", sure = close, text = ("Пахнет человеком %s. Близко." if close else "Ветер несёт запах %s…") % DIRS[direction(me.pos, h.pos)]})
 				break
+		if turn <= 2 and not _active(Role.HIDER).is_empty():   # первая улика: куда разбежались
+			var hs: Array = _active(Role.HIDER)
+			hs.sort_custom(func(a, b): return Grid.dist(a.pos, me.pos) < Grid.dist(b.pos, me.pos))
+			out.append({skill = "Чутьё охотника", sure = false, text = "Ближе всего кто-то %s." % DIRS[direction(me.pos, hs[0].pos)]})
 		for b in barks.filter(func(x): return x.turn >= turn - 1 and x.role == Role.HIDER):
 			out.append({skill = "Слух", sure = true, text = "Собака залаяла у будки %s — там кто-то из них." % DIRS[direction(me.pos, b.pos)]})
 		for d in decoys.filter(func(x): return x.turn == turn):
@@ -837,8 +885,8 @@ func voices_for(id: String) -> Array:
 			var dd: int = Grid.dist(near.pos, me.pos)
 			if dd == 0:
 				out.append({skill = "Чутьё", sure = true, text = "Свеча прямо здесь — ищите тайник (G)."})
-			elif dd <= 4:
-				out.append({skill = "Чутьё", sure = dd <= 2, text = ("Тайник со свечой %s, совсем рядом." if dd <= 2 else "Где-то %s пахнет воском…") % DIRS[direction(me.pos, near.pos)]})
+			else:
+				out.append({skill = "Чутьё", sure = dd <= 2, text = ("Тайник со свечой %s, совсем рядом." if dd <= 2 else ("Где-то %s пахнет воском…" if dd <= 5 else "Далеко %s еле слышен воск…")) % DIRS[direction(me.pos, near.pos)]})
 		for b in barks.filter(func(x): return x.turn >= turn - 1 and x.role == Role.SEEKER):
 			out.append({skill = "Слух", sure = true, text = "Собака лает на искателя у будки %s." % DIRS[direction(me.pos, b.pos)]})
 		for sg in signals.filter(func(x): return x.turn == turn):
@@ -856,12 +904,14 @@ func view_for(id: String) -> Dictionary:
 		me = me.duplicate(true), others = [], tracks = [], traps = [], snares = [], alarms = [], noises = [],
 		signals = [], decoys = [], crows = crows.filter(func(c): return c.turn == turn).map(func(c): return c.pos),
 		# обряд виден всем сквозь туман войны: камень и прогресс, но не кто его ведёт
-		voices = voices_for(id), tasks = tasks.map(func(t): return {pos = t.pos, done = t.done, work = t.work, mine = t.by == id, holy = t.holy, sealed = maxi(0, t.sealed - turn + 1), burn = (HOLD - (turn - t.lit)) if t.done else 0}),
+		voices = voices_for(id), tasks = tasks.filter(func(t): return t.done or t.holy or t.work > 0 or is_known(me.role, t.pos)).map(func(t): return {pos = t.pos, done = t.done, work = t.work, mine = t.by == id, holy = t.holy, sealed = maxi(0, t.sealed - turn + 1), burn = (HOLD - (turn - t.lit)) if t.done else 0,
+			eta = eta(me, t.pos) if t.done and me.role == Role.SEEKER and not me.caught else 0}),
+		tasks_total = tasks.size(), doused = doused, douse_to_win = DOUSE_WIN,
 		dug = dug.map(func(x): return x.pos) if me.role == Role.HIDER else [],
 		barks = barks.filter(func(b): return b.turn >= turn - 1 and b.role != me.role).map(func(b): return b.pos),
 		flash = flash == turn, kennels = kennels.duplicate(),
 		tasks_done = tasks_done, tasks_to_win = TASKS_TO_WIN,
-		shops = shops.keys().filter(func(k): return shops[k] == me.role) if flags.shop else [],
+		shops = shops.keys().filter(func(k): return shops[k] == me.role and is_known(me.role, k)) if flags.shop else [],
 		flags = flags.duplicate(), spirit_max = SPIRIT, stamina_max = STAMINA, task_work = TASK_WORK,
 		searched = searched.filter(func(x): return x.owner == id).map(func(x): return {pos = x.pos, turn = x.turn}),
 		lamp = lamp_radius(me) if me.role == Role.SEEKER else 0,

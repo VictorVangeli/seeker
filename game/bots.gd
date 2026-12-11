@@ -51,6 +51,8 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 	var seekers: Array = v.others.filter(func(o): return o.role == Match.Role.SEEKER and not o.caught)
 	var threats: Array = seekers.map(func(o): return o.pos)
 	var open_tasks: Array = v.tasks.filter(func(t): return not t.done and not t.holy and t.sealed == 0).map(func(t): return t.pos)
+	if me.relic > 0 and open_tasks.is_empty():     # камней не знаем — разведка: ближайшие неразведанные клетки
+		open_tasks = _unexplored(m, me.pos, Match.Role.HIDER)
 	if me.relic <= 0:          # без свечи цель — тайники: стога, бурелом, кроны, где ещё не искали
 		open_tasks = []
 		for y in m.grid.h:
@@ -119,6 +121,19 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 	return order
 
 
+## Несколько ближайших проходимых неразведанных командой клеток.
+static func _unexplored(m: Match, from: Vector2i, role: int) -> Array:
+	var ex: Dictionary = m.explored.get(role, {})
+	var out: Array = []
+	for y in m.grid.h:
+		for x in m.grid.w:
+			var c := Vector2i(x, y)
+			if m.grid.passable(c) and not ex.has(c):
+				out.append(c)
+	out.sort_custom(func(a, b): return Grid.dist(a, from) < Grid.dist(b, from))
+	return out.slice(0, 4)
+
+
 static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dictionary:
 	_pick_perk(m, id, rng)
 	var me: Dictionary = m.players[id]
@@ -131,8 +146,19 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 	# стоит у горящего камня и прятуна не видно — тушить
 	if seen.is_empty() and burning.any(func(t): return t.pos == me.pos):
 		return {stance = order.stance, douse = true, move = me.pos}
-	burning.sort_custom(func(a, b): return Grid.dist(a.pos, me.pos) < Grid.dist(b.pos, me.pos))
-	if not seen.is_empty():
+	burning = burning.filter(func(t): return t.eta <= t.burn)     # только огни, к которым успеть
+	burning.sort_custom(func(a, b): return a.eta < b.eta)
+	if not burning.is_empty() and not me.snared:                # огонь в шаге — дойти и потушить с ходу
+		var can_sprint: bool = me.stamina >= Match.SPRINT_COST
+		for sp in ([false, true] if can_sprint else [false]):
+			if m.grid.reach(me.pos, m.speed(me, sp)).has(burning[0].pos):
+				var o := {stance = order.stance, move = burning[0].pos, douse = true}
+				if sp:
+					o.sprint = true
+				return o
+	if not burning.is_empty() and seen.all(func(o): return Grid.dist(o.pos, me.pos) > 2):
+		goal = burning[0].pos                # успеть к огню важнее погони за дальним прятуном
+	elif not seen.is_empty():
 		goal = seen[0].pos
 	elif not rituals.is_empty():           # обряд виден сквозь туман — сорвать
 		goal = rituals[0].pos
@@ -162,9 +188,11 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 				strongest = t
 		goal = strongest.pos
 	if goal == null:
-		var open_tasks: Array = v.tasks.filter(func(t): return not t.done and not t.holy)
+		var open_tasks: Array = v.tasks.filter(func(t): return not t.done and not t.holy).map(func(t): return t.pos)
+		if open_tasks.is_empty():
+			open_tasks = _unexplored(m, me.pos, Match.Role.SEEKER)
 		if not open_tasks.is_empty():
-			goal = open_tasks[rng.randi() % open_tasks.size()].pos     # прятунам туда всё равно идти
+			goal = open_tasks[rng.randi() % open_tasks.size()]     # прятунам туда всё равно идти; не знаем камней — разведка
 	var sprint: bool = goal != null and Grid.dist(goal, me.pos) > m.speed(me) and me.stamina >= Match.SPRINT_COST + 2
 	var cells: Array = m.grid.reach(me.pos, m.speed(me, sprint)).keys()
 	if cells.is_empty():

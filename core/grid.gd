@@ -70,6 +70,17 @@ func reach(from: Vector2i, steps: int) -> Dictionary:
 	return parent
 
 
+## Цена пути from→to в шагах (кроны 2, брод 3) или 1<<30, если пути нет.
+func travel(from: Vector2i, to: Vector2i) -> int:
+	var p := path(from, to, 999)
+	if p.is_empty():
+		return 1 << 30
+	var sum := 0
+	for i in range(1, p.size()):
+		sum += cost(p[i])
+	return sum
+
+
 ## Путь from→to (включая обе клетки) или пустой массив, если не дойти за steps.
 func path(from: Vector2i, to: Vector2i, steps: int) -> Array[Vector2i]:
 	var parent := reach(from, steps)
