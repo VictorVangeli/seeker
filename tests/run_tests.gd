@@ -7,6 +7,7 @@ const Grid := preload("res://core/grid.gd")
 const Combat := preload("res://core/combat.gd")
 const Match := preload("res://core/match.gd")
 const Game := preload("res://game/game.gd")
+const Content := preload("res://core/content.gd")
 
 var _n := 0
 var _fails: Array[String] = []
@@ -21,7 +22,9 @@ func ok(cond: bool, msg: String) -> void:
 func _initialize() -> void:
 	var groups := {
 		grid = t_grid, phases = t_phases, info = t_info, fog = t_fog,
-		combat = t_combat, determinism = t_determinism, roles = t_roles, __fail__ = t_fail,
+		combat = t_combat, determinism = t_determinism, roles = t_roles,
+		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
+		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -119,7 +122,7 @@ func t_info() -> void:
 	t.submit("H", {})
 	ok(t.submit("S", {trap = Vector2i(9, 11)}) != "", "ловушка только рядом")
 	ok(t.submit("S", {trap = Vector2i(9, 10)}) == "", "ловушка поставлена")
-	ok(t.players.S.traps_left == 1, "снаряжение тратится")
+	ok(t.players.S.items.trap == 1, "снаряжение тратится")
 	t.submit("H", {move = Vector2i(9, 10)})
 	ok(t.traps.is_empty() and t.alarms.size() == 1 and t.alarms[0].pos == Vector2i(9, 10), "ловушка сработала")
 	ok(t.view_for("S").alarms == [Vector2i(9, 10)], "искатель узнаёт клетку тревоги")
@@ -239,3 +242,181 @@ func t_roles() -> void:
 	ok(absf(count.get("S", 0) / 4000.0 - 0.25) < 0.03, "искатель примерно в 1 из 4 партий: %s" % count)
 	ok(Game.pick_human(r, "H2") == "H2", "роль можно задать явно")
 	ok(Game.IDS.has(Game.pick_human(r, "нет такой")), "неизвестная роль — случайная из списка")
+
+
+## Пустой ход: все стоят на месте.
+func pass_turn(m: Match) -> void:
+	for p in m.players.values():
+		if not p.caught and p.role == Match.Role.HIDER:
+			m.submit(p.id, {})
+	for p in m.players.values():
+		if not p.caught and p.role == Match.Role.SEEKER:
+			m.submit(p.id, {})
+
+
+func t_zone() -> void:
+	var m := new_match()
+	ok(m.current_round() == 1 and m.zone_radius() == 99, "первый раунд — вся карта")
+	for i in Match.ROUND_LEN:
+		pass_turn(m)
+	ok(m.current_round() == 2 and m.zone_radius() == Match.ZONE_RADII[1], "после раунда зона сужается")
+	ok(m.players.H.relocate and m.speed(m.players.H) == 2 + Match.RELOCATE, "прятун получает перебежку в новом раунде")
+	ok(m.players.H.perk_choices.size() == 3 and m.players.S.perk_choices.size() == 3, "всем предложено 3 перка")
+	while m.current_round() < 4:
+		pass_turn(m)
+	var far := Vector2i(0, 11)   # центр зоны в 4..7, радиус 3 — угол всегда снаружи
+	m.players.H.pos = far
+	ok(not m.in_zone(far), "угол карты вне зоны в 4-м раунде")
+	pass_turn(m)
+	ok(m.view_for("S").alarms.has(far), "прятун вне зоны выдаёт себя искателю")
+	ok(not m.view_for("S").others.any(func(o): return o.id == "H"), "…но не становится видимой фигурой")
+
+
+func t_tasks() -> void:
+	var m := new_match()
+	m.set_tasks([Vector2i(10, 9), Vector2i(9, 10), Vector2i(11, 9)])
+	ok(m.view_for("S").tasks.size() == 3, "задачи известны и искателю")
+	m.submit("H", {move = Vector2i(10, 9)})
+	ok(m.tasks_done == 1 and m.players.H.coins == 2 and m.players.H.points >= 3, "задача даёт монеты и очки")
+	ok(m.view_for("S").noises.size() == 1, "выполнение задачи шумит — искатель знает примерное место")
+	m.submit("S", {})
+	m.submit("H", {move = Vector2i(11, 9)})
+	m.submit("S", {})
+	m.submit("H", {move = Vector2i(10, 10)})
+	m.submit("S", {})
+	ok(m.tasks_done == 2, "вторая задача")
+	m.players.H.pos = Vector2i(9, 10)
+	m.submit("H", {})
+	m.submit("S", {})
+	ok(m.phase == Match.Phase.OVER and m.winner == Match.Role.HIDER, "три задачи — победа прятунов")
+	var r := new_match()
+	r.grid.set_cell(Vector2i(10, 9), Grid.Cell.RISKY)
+	r.submit("H", {move = Vector2i(10, 9)})
+	ok(r.players.H.coins == 1, "конец фазы в рискованной зоне даёт монету")
+
+
+func t_shop() -> void:
+	var m := new_match()
+	m.set_shop(Vector2i(10, 10), Match.Role.HIDER)
+	m.set_shop(Vector2i(0, 0), Match.Role.SEEKER)
+	ok(m.submit("H", {buy = "cloak"}) == "не хватает монет", "без монет не купить")
+	m.players.H.coins = 3
+	ok(m.submit("H", {buy = "trap"}) != "", "чужой товар не продают")
+	ok(m.submit("H", {buy = "cloak", use = "cloak", move = Vector2i(10, 8)}) == "", "купил и сразу надел плащ")
+	ok(m.players.H.coins == 0 and m.tracks.is_empty(), "в плаще следов нет")
+	ok(m.view_for("S").shops == [Vector2i(0, 0)] and m.view_for("H").shops == [Vector2i(10, 10)], "каждый видит свои лавки")
+	m.players.S.coins = 5
+	ok(m.submit("S", {buy = "oil", use = "oil"}) == "" and m.lamp_radius(m.players.S) == Match.LAMP_RADIUS + 1, "масло расширяет круг")
+	var d := new_match()
+	d.players.H.pos = Vector2i(5, 8)
+	ok(d.submit("H", {decoy = Vector2i(0, 8)}) != "", "приманка далеко не летит")
+	ok(d.submit("H", {decoy = Vector2i(2, 8)}) == "", "приманка брошена")
+	d.players.S.pos = Vector2i(2, 4)
+	var v := d.view_for("S")
+	ok(v.tracks.any(func(t): return t.pos == Vector2i(2, 8)), "искатель видит приманку как свежий след")
+	ok(v.voices.any(func(x): return x.skill == "Слух" and not x.sure), "и слышит неуверенный ложный шорох")
+
+
+func t_kits() -> void:
+	var m := Match.new(field())
+	m.add_player("S", Match.Role.SEEKER, Vector2i(0, 0), {role = "warden"})
+	m.add_player("B", Match.Role.SEEKER, Vector2i(0, 1), {role = "brute"})
+	m.add_player("H", Match.Role.HIDER, Vector2i(9, 9), {role = "swift"})
+	m.add_player("Q", Match.Role.HIDER, Vector2i(11, 11), {role = "quiet"})
+	ok(m.players.S.items.trap == 3, "Сторож: +1 капкан")
+	ok(m.players.B.strength == 12, "Силач: +2 к силе")
+	ok(m.speed(m.players.H) == 3, "Быстрый: +1 к скорости")
+	ok(m.players.Q.track_life == Match.TRACK_MAX_AGE - 1, "Тихий: следы гаснут раньше")
+	m.players.S.pos = Vector2i(7, 9)
+	m.submit("H", {})
+	m.submit("Q", {})
+	m.submit("S", {trap = Vector2i(7, 8)})
+	m.submit("B", {})
+	m.submit("H", {move = Vector2i(8, 7)})   # проходит рядом с капканом, не по нему
+	m.submit("Q", {})
+	ok(m.events.any(func(e): return e.begins_with("капкан S")), "капкан Сторожа ловит и соседнюю клетку")
+	ok(Content.ROLES.keys().size() == 6, "по 3 роли на сторону")
+
+
+func t_perks() -> void:
+	var m := new_match()
+	for i in Match.ROUND_LEN:
+		pass_turn(m)
+	var s: Dictionary = m.players.S
+	var before: int = m.lamp_radius(s) + s.sight_bonus + s.strength + s.agility + s.endurance
+	ok(m.choose_perk("S", 5) != "", "нет четвёртого перка")
+	ok(m.choose_perk("S", 1) == "" and s.perk_choices.is_empty(), "перк выбран")
+	var after: int = m.lamp_radius(s) + s.sight_bonus + s.strength + s.agility + s.endurance
+	ok(after > before or s.voice_bonus > 0.0, "перк что-то улучшил")
+	ok(m.players.H.perk_choices.all(func(k): return k.side != Match.Role.SEEKER), "прятуну не предлагают перки искателя")
+	m.submit("H", {})
+	ok(m.players.H.perk_choices.is_empty(), "не выбрал — взят первый при ходе")
+
+
+func t_voices() -> void:
+	var lies := 0
+	var sure_n := 0
+	var total := 0
+	for sd in 400:
+		var m := new_match(sd)
+		m.players.H.pos = Vector2i(randi_range(0, 11), randi_range(6, 11))
+		for t in 6:
+			if m.phase == Match.Phase.OVER:
+				break
+			for x in m.voices_for("S"):
+				if x.skill != "Выслеживание":
+					continue
+				total += 1
+				var truth: String = Match.DIRS[Match.direction(m.players.S.pos, m.players.H.pos)]
+				if x.sure:
+					sure_n += 1
+					if not x.text.contains(truth):
+						lies += 1
+			pass_turn(m)
+	ok(total > 1000, "голосов достаточно для проверки: %d" % total)
+	ok(lies == 0, "уверенный голос никогда не лжёт (ложь: %d)" % lies)
+	ok(sure_n > total / 5 and sure_n < total, "уверенность бывает, но не всегда: %d из %d" % [sure_n, total])
+	var m := new_match()
+	ok(m.voices_for("S") == m.voices_for("S"), "голоса детерминированы в пределах хода")
+	m.players.S.pos = Vector2i(9, 10)
+	ok(m.voices_for("H").any(func(x): return x.skill == "Страх" and x.sure), "прятун слышит близкие шаги")
+
+
+func t_souls() -> void:
+	var m := new_match()
+	m.add_player("H2", Match.Role.HIDER, Vector2i(11, 0))
+	ok(m.soul_signal("H", Vector2i(3, 3)) != "", "живой не подаёт знаков")
+	m.players.H.caught = true
+	ok(m.soul_signal("H", Vector2i(3, 3)) == "", "душа подаёт знак")
+	var v := m.view_for("H2")
+	ok(v.signals == [Vector2i(3, 3)], "живой прятун видит знак")
+	ok(v.voices.any(func(x): return x.skill == "Душа"), "и слышит голос души")
+	ok(not m.view_for("S").has("signals") or m.view_for("S").signals.is_empty(), "искатель знаков не видит")
+	ok(m.view_for("H").others.any(func(o): return o.role == Match.Role.SEEKER), "душа видит искателя всегда")
+	ok(m.submit("H", {}) == "игрок пойман", "душа не ходит")
+
+
+func t_betray() -> void:
+	var m := new_match()
+	m.add_player("H2", Match.Role.HIDER, Vector2i(11, 0))
+	ok(m.submit("H", {betray = "H2"}) != "", "в командном режиме предательства нет")
+	var f := Match.new(field(), 5, "dusk", "ffa")
+	f.add_player("S", Match.Role.SEEKER, Vector2i(0, 0))
+	f.add_player("H", Match.Role.HIDER, Vector2i(10, 10))
+	f.add_player("H2", Match.Role.HIDER, Vector2i(11, 0))
+	ok(f.submit("H", {betray = "H2"}) == "", "в ffa можно выдать товарища")
+	f.submit("H2", {})
+	ok(f.view_for("S").alarms.has(Vector2i(11, 0)), "искатель узнаёт, где выданный")
+	ok(f.players.H.points >= 2, "предатель получает очки")
+	for i in Match.MAX_TURNS:
+		pass_turn(f)
+	ok(f.phase == Match.Phase.OVER and f.winner_id != "", "в ffa есть личный победитель: %s" % f.winner_id)
+
+
+func t_daynight() -> void:
+	var lamps := []
+	for t in ["day", "dusk", "night"]:
+		var m := Match.new(field(), 1, t)
+		m.add_player("S", Match.Role.SEEKER, Vector2i(0, 0))
+		lamps.append(m.lamp_radius(m.players.S) * 10 + m.track_sight(m.players.S))
+	ok(lamps[0] > lamps[1] and lamps[1] > lamps[2], "днём видно дальше, ночью ближе: %s" % [lamps])
