@@ -182,7 +182,8 @@ func _ready() -> void:
 
 ## ponytail: PNG читаются напрямую с диска, без импорта Godot; для экспорта сборки — перевести на load() импортированных ресурсов.
 func _load_assets() -> void:
-	for name in ["map_day", "map_dusk", "seeker", "hider", "soul", "trap", "shop_seeker", "shop_hider", "task", "footprint", "decoy", "fire", "leaf", "smoke", "crow", "snare"]:
+	for name in ["map_day", "map_dusk", "seeker", "hider", "soul", "trap", "shop_seeker", "shop_hider", "task", "footprint", "decoy", "fire", "leaf", "smoke", "crow", "snare",
+		"icon_move", "icon_ritual", "icon_dig", "icon_hide", "icon_snare", "icon_decoy", "icon_attack", "icon_douse", "icon_search", "icon_trap"]:
 		var path := ProjectSettings.globalize_path("res://assets/%s.png" % name)
 		if FileAccess.file_exists(path) and not tex.has(name):
 			var img := Image.load_from_file(path)
@@ -469,6 +470,13 @@ void fragment() {
 		b.toggle_mode = true
 		b.custom_minimum_size = Vector2(74, 54)
 		b.add_theme_font_size_override("font_size", 12)
+		if tex.has("icon_" + k):
+			b.icon = tex["icon_" + k]
+			b.expand_icon = true
+			b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+			b.add_theme_constant_override("icon_max_width", 30)
+			b.custom_minimum_size.y = 62
 		b.add_theme_stylebox_override("pressed", _box(Color("#5a4520"), COL.ochre, 6))
 		ui.acts[k] = b
 	# справа снизу: рывок, предмет, ход
@@ -604,7 +612,7 @@ func _place_hud() -> void:
 	ui.log.get_parent().visible = not narrow
 	ui.mini.custom_minimum_size = Vector2(110, 110) if narrow else Vector2(150, 150)
 	var avail: float = vs.x - mg * 2 if narrow else vs.x - hero_w - 176.0 - mg * 4
-	ui.hint.custom_minimum_size.x = clampf(avail - 24.0, 240.0, 560.0)
+	ui.hint.custom_minimum_size.x = clampf(avail - 24.0, 240.0, 720.0)
 	for k in ["top", "sys", "right", "left", "mid", "go_box"]:
 		ui[k].reset_size()
 	ui.top.position = Vector2((vs.x - ui.top.size.x) / 2, mg)
@@ -1275,7 +1283,7 @@ func _update_ui() -> void:
 		var cnt := ""
 		if k in ["snare", "decoy", "trap"]:
 			cnt = " ×%d" % me.items[k]
-		b.text = "%s %s\n%s%s" % [ACT_ICON.get(k, "·"), ACTS[k].key, ACTS[k].name, cnt]
+		b.text = ("%s%s · %s" % [ACTS[k].name, cnt, ACTS[k].key]) if b.icon else ("%s %s\n%s%s" % [ACT_ICON.get(k, "·"), ACTS[k].key, ACTS[k].name, cnt])
 		b.visible = b.visible and alive
 		b.tooltip_text = (ACTS[k].text % (Match.TASK_WORK if k == "ritual" else Match.SEAL) if "%d" in ACTS[k].text else ACTS[k].text) + ("" if reason == "" else "\n\nСейчас нельзя: " + reason)
 	ui.go.text = ("Дальше ⏎" if me.caught else ("Сделать ход ⏎\n[само через %d с]" % ceili(phase_left) if my_turn and timer_on else ("Ждём остальных…" if alive else "Сделать ход ⏎")))
@@ -1364,8 +1372,11 @@ func _hint(v: Dictionary, my_turn: bool) -> String:
 			lead = "Круг «рядом», а в свете никого — обыщите стог (F). "
 		t = lead + "кликните клетку в подсвеченной зоне. Улики: шум, тревоги ▲, вороны, следы."
 	else:
-		var stone: bool = v.tasks.any(func(x): return x.pos == me.pos and not x.done)
-		if stone:
+		var stone: bool = v.tasks.any(func(x): return x.pos == me.pos and not x.done and not x.holy)
+		var wax: Array = v.voices.filter(func(x): return x.skill == "Чутьё")
+		if me.relic <= 0:
+			t = ("[color=#f6d06a]%s[/color] " % wax[0].text if not wax.is_empty() else "") + "свечи нет — ищите тайник: стог, бурелом или крона, затем «Искать свечу» (G). Пустые тайники отмечаются крестом."
+		elif stone:
 			t = "вы у камня — «Обряд» (E), чтобы вести его этот ход (стоя на месте). Искатель увидит светящийся камень."
 		elif m.grid.get_cell(me.pos) == Grid.Cell.HIDE or m.grid.get_cell(target) == Grid.Cell.HIDE:
 			t = "стог — «Спрятаться» (Z): станете невидимы даже в свете фонаря."

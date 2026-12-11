@@ -552,6 +552,24 @@ function bakeAll(hash){
     const pts=[];for(let k=0;k<=16;k++){const a=k/16*Math.PI*2;pts.push([Math.cos(a)*9,Math.sin(a)*7]);}limb(x,y,pts,1.4,'#c9a870',h+661);
     limb(x,y,[[9,0],[17,-6]],1.4,'#c9a870',h+662);part(x,y,path.ell(18,-7,2.6,2.6),[15,-10,21,-4],'#5a4024',lv,h+663,{len:2,wid:1,den:3,sh:1});});
   // молния не рисуется: вспышка — шейдером
+  // иконки действий HUD: светлые мазки на прозрачном, читаются на тёмной кнопке
+  const ICON='#e6dcc0', icon=(name,fn)=>{res['icon_'+name]=bakeSprite((o,x,y,lv)=>{const{part,limb}=figHelpers(o);fn(o,x,y,lv,part,limb);});};
+  icon('move',(o,x,y,lv,part,limb)=>{limb(x,y,[[-16,0],[12,0]],3,ICON,h+700);limb(x,y,[[4,-9],[14,0],[4,9]],3,ICON,h+701);});
+  icon('ritual',(o,x,y,lv,part,limb)=>{part(x,y,path.poly([[0,-16],[12,0],[0,16],[-12,0]]),[-13,-17,13,17],ICON,lv,h+702,{len:3,wid:1.4,den:4,sh:0});
+    limb(x,y,[[0,-4],[0,-20]],2.2,'#f6d06a',h+703);});
+  icon('dig',(o,x,y,lv,part,limb)=>{part(x,y,path.rect(-4,-2,8,16),[-5,-3,5,15],'#f2ead6',lv,h+704,{dir:()=>Math.PI/2,len:3,wid:1.3,den:4,sh:0});
+    limb(x,y,[[0,-3],[0,-12]],1.2,'#6a4a1c',h+705);part(x,y,path.ell(0,-14,3,5),[-4,-20,4,-8],'#f6d06a',lv,h+706,{len:2,wid:1,den:3,sh:0});});
+  icon('hide',(o,x,y,lv,part,limb)=>{part(x,y,path.ell(0,4,17,11),[-18,-8,18,16],'#c8a860',lv,h+707,{dir:()=>0,len:4,wid:1.5,den:4,sh:0});
+    for(const k of[-8,0,8])limb(x,y,[[k,-6],[k+2,14]],1.2,'#7a6438',h+708+k);});
+  icon('snare',(o,x,y,lv,part,limb)=>{const pts=[];for(let k=0;k<=16;k++){const a=k/16*Math.PI*2;pts.push([Math.cos(a)*11,Math.sin(a)*8]);}limb(x,y,pts,2.4,ICON,h+712);limb(x,y,[[11,0],[19,-9]],2.4,ICON,h+713);});
+  icon('decoy',(o,x,y,lv,part,limb)=>{part(x,y,path.ell(0,2,12,9),[-13,-8,13,12],'#c8a870',lv,h+714,{len:3,wid:1.3,den:4,sh:0});
+    for(const a of[-2.3,-1.6,-0.9])limb(x,y,[[Math.cos(a)*14,Math.sin(a)*14],[Math.cos(a)*21,Math.sin(a)*21]],1.8,ICON,h+715+a);});
+  icon('attack',(o,x,y,lv,part,limb)=>{limb(x,y,[[-14,14],[14,-14]],3,ICON,h+720);limb(x,y,[[-14,-14],[14,14]],3,ICON,h+721);});
+  icon('douse',(o,x,y,lv,part,limb)=>{for(let k=0;k<5;k++){const a=-Math.PI/2+(k-2)*.4;limb(x,y,[[0,8],[Math.cos(a)*14,Math.sin(a)*14+4]],2.2,'#f08a3a',h+722+k);}
+    limb(x,y,[[-18,-14],[18,16]],3.4,'#8fb0d8',h+728);});
+  icon('search',(o,x,y,lv,part,limb)=>{const pts=[];for(let k=0;k<=16;k++){const a=k/16*Math.PI*2;pts.push([Math.cos(a)*10-4,Math.sin(a)*10-4]);}limb(x,y,pts,2.6,ICON,h+730);limb(x,y,[[4,4],[16,16]],3.4,ICON,h+731);});
+  icon('trap',(o,x,y,lv,part,limb)=>{const pts=[];for(let k=0;k<=16;k++){const a=k/16*Math.PI*2;pts.push([Math.cos(a)*14,Math.sin(a)*14]);}limb(x,y,pts,2.2,ICON,h+732);
+    for(let k=0;k<8;k++){const a=k/8*Math.PI*2;limb(x,y,[[Math.cos(a)*14,Math.sin(a)*14],[Math.cos(a)*8,Math.sin(a)*8]],1.8,ICON,h+733+k);}});
   const json={};for(const[k,c]of Object.entries(res))json[k]=c.toDataURL('image/png');
   const pre=document.createElement('pre');pre.id='bake';pre.textContent=JSON.stringify(json);document.body.appendChild(pre);document.body.dataset.done='bake';return res;}
 
