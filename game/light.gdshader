@@ -20,7 +20,8 @@ uniform float fog_a = 1.0;
 uniform vec3 light_col = vec3(0.851, 0.604, 0.271);
 uniform float wind = 0.39;
 uniform float seed = 0.0;
-uniform vec4 zone_px = vec4(0.0, 0.0, 9999.0, 9999.0);
+uniform vec2 zone_c = vec2(0.0);
+uniform float zone_r = 99999.0;   // зона — круг (M3)
 
 float ih(vec2 p, float k) { return fract(sin(dot(p, vec2(127.1, 311.7)) + k * 74.7 + seed * 5.3) * 43758.5453); }
 
@@ -81,8 +82,8 @@ void fragment() {
 		c += vec3(1.0, 0.902, 0.627) * 0.95 * max(0.0, 1.0 - dl / (22.0 * unit));
 	}
 
-	if (mp.x < zone_px.x || mp.y < zone_px.y || mp.x > zone_px.z || mp.y > zone_px.w) {
-		c = mix(c, vec3(0.32, 0.12, 0.08), 0.28);
-	}
+	// вне зоны — густой ржавый туман, плавная граница
+	float out_z = smoothstep(zone_r - 6.0 * unit, zone_r + 10.0 * unit, distance(mp, zone_c));
+	c = mix(c, mix(fog_col, vec3(0.32, 0.12, 0.08), 0.45), 0.42 * out_z);
 	COLOR = vec4(min(c, vec3(1.0)), 1.0);
 }

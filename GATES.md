@@ -47,7 +47,7 @@ Scope: чистая логика партии без графики — сетк
 - [x] G9: поле — партия целиком разыгрывается ботами через сцену игры без ошибок скриптов
   CHECK: godot --headless --path . -- autoplay
   EXPECT: /^AUTOPLAY OK turns=\d+ winner=(SEEKER|HIDER)/m
-  EVIDENCE: automatic-evidence=v1; definition-sha256=1bc0e1060d845db9414a61d582f81bc1c97cfeef8b15099a0c835ded1b039e30; exit=0; EXPECT=matched; output-sha256=173c73e5e711980b20d41819759a803c0d3f335fa6ea663e70830f644599241d; output-bytes=125; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+  EVIDENCE: automatic-evidence=v1; definition-sha256=1bc0e1060d845db9414a61d582f81bc1c97cfeef8b15099a0c835ded1b039e30; exit=0; EXPECT=matched; output-sha256=b25c1b6cda474b57f987765ce8c146a10fdf196107d0781a5aba65c4d3645fda; output-bytes=124; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
 
 - [x] G10: окно поля — клетки, круг фонаря, достижимые клетки, туман войны и панель видны на снимке
   EVIDENCE: manual 2026-12-11 — снимок `godot --path . -- shot field.png` (896×576, Metal, M1 Pro) просмотрен: сетка 12×12 с избами, болотом, деревьями и рискованной зоной; круг фонаря радиусом 3 вокруг искателя; рамки достижимых за 3 шага клеток в обход болота; дымка за кругом; панель «Круг: далеко», ловушек 2, подсказки управления
@@ -73,7 +73,7 @@ Scope: чистая логика партии без графики — сетк
 - [x] G15: задачи — монеты, очки, шум для искателя; 3 задачи — победа прятунов; риск даёт монету
   CHECK: godot --headless --path . -s tests/run_tests.gd -- tasks
   EXPECT: /^PASS tasks \d+$/m
-  EVIDENCE: automatic-evidence=v1; definition-sha256=a96f0f68edd098e15e68e1c73e7725817acc5cf7d22e9fc23bd9114836667336; exit=0; EXPECT=matched; output-sha256=b0b06ef4f4ae9b486fc7f784ba381324392e7e0511d4908cb7f3a7ba94bd00ae; output-bytes=86; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+  EVIDENCE: automatic-evidence=v1; definition-sha256=a96f0f68edd098e15e68e1c73e7725817acc5cf7d22e9fc23bd9114836667336; exit=0; EXPECT=matched; output-sha256=af329f25c22f188648f0696bf75ad26f6190a9f8b52e96b837e3c4c314ecc0fe; output-bytes=87; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
 
 - [x] G16: лавки и предметы — покупка только в своей лавке и на свои монеты, плащ, масло, приманка с ложным следом и голосом
   CHECK: godot --headless --path . -s tests/run_tests.gd -- shop
@@ -109,3 +109,43 @@ Scope: чистая логика партии без графики — сетк
   CHECK: godot --headless --path . -s tests/run_tests.gd -- daynight
   EXPECT: /^PASS daynight \d+$/m
   EVIDENCE: automatic-evidence=v1; definition-sha256=7d5022b94c35896848e8743f40c13add4d1141f9b219b3c312b0196042055f5f; exit=0; EXPECT=matched; output-sha256=65abcdb03a5715283aee674eba36428cdcb5c03ae82d60d1cec39bacd78bb969; output-bytes=89; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G23: выносливость и рывок: +1 клетка за 2 силы, отдых восстанавливает
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- stamina
+  EXPECT: /^PASS stamina \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=261ceaf216f84470000acf6702ec58b37f57c47f8f81faac14340e62f34eff36; exit=0; EXPECT=matched; output-sha256=362c8a38a6fe41f34c47218c1e638cdc801c53b89c601c30c036b26a59cc475a; output-bytes=88; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G24: стога и обыск: спрятанного не видно в свете, круг «рядом», обыск находит врасплох; спрятавшись, обряд не ведут
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- hiding
+  EXPECT: /^PASS hiding \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=d1c6ec6f2af341f6d8cd01df80b33aa2a841c2e0a7f37cf2a3580ad6108eb025; exit=0; EXPECT=matched; output-sha256=cf10602db0c5636f5298a3057768562b5fd3412142545680b518a5495436d1b6; output-bytes=87; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G25: охота прятунов: невидимый силок останавливает, нападение только на уязвимого, дух 0 — искатель стал жертвой
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- hunt
+  EXPECT: /^PASS hunt \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=e89a4678f29dad858355e47c3ea4fe287c026af043f79a1c9605b023d44fc3d1; exit=0; EXPECT=matched; output-sha256=9a4302d883acd60a60d8f47504d53c933aa2f18a1e29ed0ee2d75d561af4f877; output-bytes=85; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G26: встреча-решение: каждая пара тайных выборов сдвигает исход в нужную сторону
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- clash
+  EXPECT: /^PASS clash \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=affe9457e79e137fc0eaf737d37207f4afa51a3a5b6d200998c79ee320ccef75; exit=0; EXPECT=matched; output-sha256=3775fa1448e2c72579365673f2c9af4369fc1a805e211281e634781b27d56878; output-bytes=86; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G27: встреча ждёт решения человека, выборы обеих сторон учтены
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- live
+  EXPECT: /^PASS live \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=7ee4dbf2909d6b83207c8fdc2a2756d0d1437eb4257cde9b25fe7a11317aef0a; exit=0; EXPECT=matched; output-sha256=71975f12f898534057316a85f92292a484cd4f1110085f3740058381cc9da741; output-bytes=85; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G28: ветер: запах по ветру с верным направлением, против ветра нет, дым фонаря, смена ветра
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- wind
+  EXPECT: /^PASS wind \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=8ca8afc95842e1e83b1e98011b1b9aecaa8411d5a8c593eef5b52191cbaf65ea; exit=0; EXPECT=matched; output-sha256=af9fefe500e208f3db9a16d6d7c036c38912385bfc0024a232cf2d5f29025428; output-bytes=85; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G29: условия локации: туман, дождь, листва, вороны работают и все выпадают
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- weather
+  EXPECT: /^PASS weather \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=91a056c733087c8d42cd658a9495d310917f4160c273d8fdbfb6ec20689909e0; exit=0; EXPECT=matched; output-sha256=7bad9e0c3c87647e0516189d3adb1a09d0dc09ca9f1bdb1a0a89756fc04f5c57; output-bytes=88; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G30: круг близости у обеих сторон, зона — круг
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- proximity
+  EXPECT: /^PASS proximity \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=b6be40af996e2d648e677ccd3e956483fd606379df3556afaaaf14234e5373fd; exit=0; EXPECT=matched; output-sha256=f91b18e0fa0e5d46c0a4a10bed1be97039dd98669ac6638c2a14f1578ddac919; output-bytes=90; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G31: по разбору: зона 6→5→5, один дух за ход, выслеживание только по следу, отметки обыска, флаги систем
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- review
+  EXPECT: /^PASS review \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=b896e994ed2012ad77f7b733e4c7965eb0c7e4b2b167808faa8ba04934079df7; exit=0; EXPECT=matched; output-sha256=d0b03473d53a1df5545863f5bd2971bc3a2a5f2c0cb31a60388bc0b443125db2; output-bytes=87; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [x] G32: обряд: явный, 2 хода стоя у камня, сброс при уходе, виден искателю сквозь туман
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- tasks
+  EXPECT: /^PASS tasks \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=a96f0f68edd098e15e68e1c73e7725817acc5cf7d22e9fc23bd9114836667336; exit=0; EXPECT=matched; output-sha256=af329f25c22f188648f0696bf75ad26f6190a9f8b52e96b837e3c4c314ecc0fe; output-bytes=87; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries

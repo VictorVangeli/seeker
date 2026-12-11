@@ -18,13 +18,14 @@ const TRACK_SIGHT := 2
 const MAX_TURNS := 12
 const ROUND_LEN := 3
 const ZONE_RADII := [99, 6, 5, 5]   # радиус зоны-круга в раундах 1..4 (финал 5 — больше обходов)
-const RELOCATE := 2
+const RELOCATE := 1
 const TASKS_TO_WIN := 3
 const TASK_WORK := 2      # обряд — столько ходов подряд стоять у камня с приказом ritual; каждый ход слышно
 const BAND_NEAR := 2
 const BAND_CLOSE := 5
 const STAMINA := 6          # M6
-const SPRINT := 2           # +клеток и цена рывка
+const SPRINT := 1           # +клеток за рывок
+const SPRINT_COST := 2      # цена рывка в выносливости
 const FLEE_COST := 2
 const SPIRIT := 3           # M8: дух искателя
 const SMELL := 6            # M9: дальность запаха
@@ -153,7 +154,7 @@ func track_sight(p: Dictionary) -> int:
 
 
 func base_speed(p: Dictionary) -> int:
-	return 2 + (1 if p.endurance >= 12 else 0) + p.speed_bonus + (RELOCATE if p.relocate else 0)
+	return 2 + p.speed_bonus + (RELOCATE if p.relocate else 0)
 
 
 func speed(p: Dictionary, sprint := false) -> int:
@@ -216,7 +217,7 @@ func _validate(p: Dictionary, o: Dictionary) -> String:
 	var bought: String = o.get("buy", "")
 	var has := func(item: String) -> bool: return p.items[item] > 0 or bought == item
 	var sprint: bool = o.get("sprint", false)
-	if sprint and p.stamina < SPRINT:
+	if sprint and p.stamina < SPRINT_COST:
 		return "нет сил на рывок"
 	var sp := speed(p, sprint)
 	if o.get("use", "") == "herb" and has.call("herb") and p.stunned > 0:
@@ -454,7 +455,7 @@ func _shop_and_items(p: Dictionary, o: Dictionary) -> void:
 
 func _stamina(p: Dictionary, steps: int, sprint: bool) -> void:
 	if sprint:
-		p.stamina -= SPRINT
+		p.stamina -= SPRINT_COST
 	elif steps == 0:
 		p.stamina = mini(STAMINA, p.stamina + 2)
 	else:
@@ -727,11 +728,9 @@ func voices_for(id: String) -> Array:
 				dir = wrong[vr.randi() % wrong.size()]
 			var sure := right and best_k >= 0.6
 			var age: int = turn - best.turn
-			var when := "свежий" if age == 0 else ("ходу назад" if age == 1 else "%d хода назад" % age)
-			if age == 1:
-				when = "оставлен ход назад"
+			var when := "свежий" if age == 0 else ("оставлен ход назад" if age == 1 else "оставлен %d хода назад" % age)
 			out.append({skill = "Выслеживание", sure = sure, src = best.pos, age = age,
-				text = ("След %s ведёт %s. Уверен." if sure else "След %s… вроде бы уходит %s.") % [when, DIRS[dir]]})
+				text = ("След %s — он %s. Уверен." if sure else "След %s… кажется, он %s.") % [when, DIRS[dir]]})
 		for h in _active(Role.HIDER):
 			if downwind(h.pos, me.pos):
 				var close := Grid.dist(h.pos, me.pos) <= 4
@@ -773,7 +772,8 @@ func view_for(id: String) -> Dictionary:
 		zone = {center = zone_center, radius = zone_radius(), next = zone_radius(current_round() + 1)},
 		me = me.duplicate(true), others = [], tracks = [], traps = [], snares = [], alarms = [], noises = [],
 		signals = [], decoys = [], crows = crows.filter(func(c): return c.turn == turn).map(func(c): return c.pos),
-		voices = voices_for(id), tasks = tasks.duplicate(true),
+		# обряд виден всем сквозь туман войны: камень и прогресс, но не кто его ведёт
+		voices = voices_for(id), tasks = tasks.map(func(t): return {pos = t.pos, done = t.done, work = t.work, mine = t.by == id}),
 		tasks_done = tasks_done, tasks_to_win = TASKS_TO_WIN,
 		shops = shops.keys().filter(func(k): return shops[k] == me.role) if flags.shop else [],
 		flags = flags.duplicate(), spirit_max = SPIRIT, stamina_max = STAMINA, task_work = TASK_WORK,

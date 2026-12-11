@@ -393,15 +393,15 @@ const GAME_MAP=[
  '........TT..',
  '.####...TT..',
  '.####.......',
- '.####.~~~...',
+ '.####.~~~.h.',
  '......~~~.TT',
- 'TT....~~~.TT',
- 'TT..........',
+ 'TTh...~~~.TT',
+ 'TT........h.',
  '......TT####',
  '..rr..TT####',
  '..rr....####',
- '.T..TT......',
- '....TT......'];
+ '.T..TT..h...',
+ '..h.TT......'];
 let PATHSEGS=null;
 function segAngle(x,y){let best=0,bd=1e9;for(const[[a,b],[c,d]]of PATHSEGS){const dx=c-a,dy=d-b,t=Math.max(0,Math.min(1,((x-a)*dx+(y-b)*dy)/(dx*dx+dy*dy))),dd=Math.hypot(a+dx*t-x,b+dy*t-y);if(dd<bd){bd=dd;best=Math.atan2(dy,dx);}}return best;}
 function cellsOf(map,ch){const out=[];map.forEach((row,j)=>[...row].forEach((c,i)=>{if(c===ch)out.push([i,j]);}));return out;}
@@ -432,6 +432,13 @@ function sceneGrid(F,hash,pal,map,time){
       for(let b=0;b<3;b++){const t=r()-.5,bx=x+c*L*t,by=y+sn*L*t,ba=a+(r()<.5?1:-1)*(.6+r()*.5);line('#2e2216',1.2,1,[[bx,by],[bx+Math.cos(ba)*7,by+Math.sin(ba)*7]],10);}}
     for(let k=0;k<3;k++){const x=X+8+r()*(Wz-16),y=Y+8+r()*(Hz-16);fill(10,'#4a3624',path.ell(x,y,4.5,4.5));fill(10,'#8a6a44',path.ell(x,y,2.6,2.6));} // пни
   }
+  // стога ('h'): круглый стог сена сверху — тень вбок, купол из соломы мазками от верхушки, жердь в центре
+  for(const[i,j]of cellsOf(map,'h')){const x=(i+.5)*CELL,y=(j+.5)*CELL,R=15+r()*2;
+    fill(3,'#000000',path.ell(x+6,y+5,R+2,R-1,0),.28);                                   // тень
+    fill(4,'#8a6a34',path.ell(x,y,R,R,0),.95);fill(4,'#b08a4a',path.ell(x-2,y-2,R*.8,R*.8,0),.9);
+    for(let k=0;k<34;k++){const a=r()*Math.PI*2,rr=R*(.15+r()*.85),L=4+r()*6;               // соломины к краю
+      const px=x+Math.cos(a)*rr,py=y+Math.sin(a)*rr;line(r()<.5?'#d8b874':'#9a7640',1+r(),.85,[[px,py],[px+Math.cos(a)*L,py+Math.sin(a)*L]],10);}
+    fill(10,'#e2c88a',path.ell(x-3,y-3,R*.32,R*.32,0),.7);fill(10,'#5a4024',path.ell(x,y,2.2,2.2,0),1);}
   // болото (только в своих клетках)
   for(const[i0,j0,i1,j1]of blocks(cellsOf(map,'~'))){const cxw=(i0+i1+1)/2*CELL,cyw=(j0+j1+1)/2*CELL,rx=(i1-i0+1)*CELL/2-4,ry=(j1-j0+1)*CELL/2-4,pp=[];
     for(let k=0;k<32;k++){const a=k/32*Math.PI*2,m=.82+.18*vnoise(Math.cos(a)*2+5,Math.sin(a)*2+5,fnv1a(hash)&255);pp.push([cxw+Math.cos(a)*rx*m,cyw+Math.sin(a)*ry*m]);}

@@ -64,7 +64,8 @@ var hover := Vector2i(-1, -1)
 var aim := ""                     # "trap" | "decoy" — что ставим кликом
 var order_extra := {}             # trap/decoy/buy/use/betray к текущему ходу
 var on_found := "flee"
-var log_lines: Array[String] = []
+var log_lines: Array = []             # лента: {turn, icon, text, col}
+var off_flags := {}
 var time_of_day := "dusk"
 var game_mode := "team"
 var soul_seen := 0
@@ -90,6 +91,8 @@ var ui := {}                      # элементы панели
 var modal: PanelContainer
 var modal_text: RichTextLabel
 var modal_queue: Array[String] = []
+var modal_choices: HFlowContainer
+var modal_ok: Button
 var tip: PanelContainer
 var tip_text: Label
 
@@ -101,6 +104,8 @@ func _ready() -> void:
 	if not TIME_LIGHT.has(time_of_day):
 		time_of_day = "dusk"
 	game_mode = arg.call("mode", "team")
+	for k in arg.call("off", "").split(",", false):     # off shop,perks,weather — выключить системы
+		off_flags[k] = false
 	stop_turn = int(arg.call("skip", "0"))
 	RenderingServer.set_default_clear_color(COL.ink)
 	var sys := SystemFont.new()
@@ -113,7 +118,10 @@ func _ready() -> void:
 	new_match(int(arg.call("seed", str(int(Time.get_unix_time_from_system())))), arg.call("as", ""))
 	if args.has("autoplay"):
 		human.clear()
+		m.live.clear()
 		_advance()
+		if m.phase != Match.Phase.OVER:
+			print("AUTOPLAY STUCK phase=%d pending=%s" % [m.phase, _pending()])
 		print("AUTOPLAY OK turns=%d winner=%s tasks=%d events=%d" % [m.turn, Match.Role.keys()[m.winner], m.tasks_done, m.events.size()])
 		get_tree().quit(0 if m.phase == Match.Phase.OVER else 1)
 	elif args.has("shot"):
@@ -168,7 +176,7 @@ func _build_layers() -> void:
 	for py in 120:
 		for px in 120:
 			var u := Vector2(px * 4 + 2, py * 4 + 2)
-			var free: bool = MAP[py / 10][px / 10] != "#" and not crowns.any(func(t): return u.distance_to(t[0]) < t[1])
+			var free: bool = not MAP[py / 10][px / 10] in ["#", "h"] and not crowns.any(func(t): return u.distance_to(t[0]) < t[1])
 			mask.set_pixel(px, py, Color.WHITE if free else Color.BLACK)
 	lamp.material.set_shader_parameter("mask", ImageTexture.create_from_image(mask))
 	_backbuffer()
@@ -256,7 +264,7 @@ func _build_ui() -> void:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", 8)
 	root.add_child(col)
-	for key in ["head", "status", "hint"]:
+	for key in ["head", "dash", "hint"]:
 		var r := RichTextLabel.new()
 		r.bbcode_enabled = true
 		r.fit_content = true
@@ -265,6 +273,7 @@ func _build_ui() -> void:
 		col.add_child(r)
 		ui[key] = r
 	ui.hint.add_theme_stylebox_override("normal", _box(Color("#221e17"), Color(COL.ochre, 0.35), 8))
+	ui.dash.add_theme_stylebox_override("normal", _box(Color("#1b1915"), Color(COL.muted, 0.25), 10))
 	ui.choices = HFlowContainer.new()
 	ui.choices.add_theme_constant_override("h_separation", 6)
 	ui.choices.add_theme_constant_override("v_separation", 6)
@@ -275,20 +284,26 @@ func _build_ui() -> void:
 	col.add_child(actions)
 	ui.go = _button(actions, "Сделать ход ⏎", _confirm, "Отдать приказ. Все игроки вашей стороны ходят одновременно; потом ходит другая сторона.")
 	ui.go.add_theme_color_override("font_color", COL.ochre)
+	ui.sprint = _button(actions, "Рывок (Q)", func(): _toggle("sprint"), "Ещё +%d клетка за ход ценой %d выносливости. Стоять — +2 выносливости, идти — +1. Кроны и бурелом стоят 2 шага." % [Match.SPRINT, Match.SPRINT_COST])
+	ui.ritual = _button(actions, "Обряд (E)", func(): _toggle("ritual"), "Вести обряд у камня, на котором стоите: весь ход на месте, %d хода подряд. Каждый ход обряда шумит — искатель слышит." % Match.TASK_WORK)
+	ui.hide = _button(actions, "Спрятаться (Z)", func(): _toggle("hide"), "Закончить ход в стогу и затаиться: даже в свете фонаря вас не видно. Найти может только обыск.")
+	ui.attack = _button(actions, "Напасть (A)", func(): _toggle("attack"), "Хитрость: напасть на искателя, если он в силке или оглушён, или выскочить на него из стога. Победа в драке отнимает у него 1 дух.")
+	ui.snare = _button(actions, "Силок (N)", func(): _set_aim("snare"), "Поставить силок на соседнюю клетку. Искатель его не видит; попав, стоит ход и уязвим для нападения.")
+	ui.search = _button(actions, "Обыск (F)", func(): _set_aim("search"), "Обыскать соседнюю клетку (или свою): спрятанный в стогу найден и застигнут врасплох, силок снят. Пустой обыск оставит отметку.")
 	ui.trap = _button(actions, "Капкан (T)", func(): _set_aim("trap"), "Поставить капкан на соседнюю клетку. Если прятун пройдёт по нему, вы увидите тревогу на его месте.")
 	ui.decoy = _button(actions, "Приманка (D)", func(): _set_aim("decoy"), "Бросить приманку: у искателя на этой клетке появится ложный свежий след, а голос «Слух» скажет о шорохе.")
 	ui.use = _button(actions, "Предмет (U)", func(): _cycle_use(m.players[viewer]); _redraw(), "")
-	ui.found = _button(actions, "При встрече: побег (F)", func(): on_found = "fight" if on_found == "flee" else "flee"; _redraw(), "Что делать, если искатель окажется рядом и вы выиграете инициативу.\nПобег — бросок на ловкость: выиграл — отбегаешь на 2 клетки, проиграл — дерёшься с помехой.\nБой — бросок на силу: выиграл — искатель оглушён на 2 хода, проиграл — пойман.")
 	ui.betray = _button(actions, "Выдать (X)", func(): _cycle_betray(m.players[viewer]); _redraw(), "Только в режиме «каждый за себя»: искатель увидит, где стоит выбранный товарищ, а вы получите 2 очка.")
 	ui.rules = _button(actions, "Правила (H)", func(): _show_rules(), "Как играть за вашу роль.")
-	ui.again = _button(actions, "Новая партия (R)", func(): new_match(int(Time.get_unix_time_from_system())), "Новая карта событий и случайная роль.")
-	for key in ["voices", "log"]:
+	ui.again = _button(actions, "Новая партия (R)", func(): new_match(int(Time.get_unix_time_from_system())), "Новая партия и случайная роль.")
+	for key in ["log", "voices"]:
 		var r := RichTextLabel.new()
 		r.bbcode_enabled = true
 		r.fit_content = true
 		r.scroll_active = false
 		col.add_child(r)
 		ui[key] = r
+	ui.log.add_theme_stylebox_override("normal", _box(Color("#1b1915"), Color(COL.muted, 0.25), 10))
 
 	tip = PanelContainer.new()
 	tip.add_theme_stylebox_override("panel", _box(Color(0.08, 0.075, 0.06, 0.92), Color(COL.ochre, 0.5), 8))
@@ -317,8 +332,12 @@ func _build_ui() -> void:
 	modal_text.scroll_active = false
 	modal_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	modal_scroll.add_child(modal_text)
-	var ok := _button(mv, "Понятно ⏎", _close_modal, "")
-	ok.size_flags_horizontal = Control.SIZE_SHRINK_END
+	modal_choices = HFlowContainer.new()
+	modal_choices.add_theme_constant_override("h_separation", 8)
+	modal_choices.add_theme_constant_override("v_separation", 8)
+	mv.add_child(modal_choices)
+	modal_ok = _button(mv, "Понятно ⏎", _close_modal, "")
+	modal_ok.size_flags_horizontal = Control.SIZE_SHRINK_END
 	modal.visible = false
 	add_child(modal)
 	get_viewport().size_changed.connect(_layout)
@@ -388,6 +407,7 @@ func new_match(seed_value: int, forced := "") -> void:
 			var ch: String = MAP[y][x]
 			g.set_cell(Vector2i(x, y), CELL_OF.get(ch, Grid.Cell.OPEN))
 	m = Match.new(g, seed_value, time_of_day, game_mode)
+	m.set_flags(off_flags)
 	rng.seed = seed_value
 	var seeker_kits: Array = Content.ROLES.keys().filter(func(k): return Content.ROLES[k].side == Content.SEEKER)
 	var hider_kits: Array = Content.ROLES.keys().filter(func(k): return Content.ROLES[k].side == Content.HIDER)
@@ -403,8 +423,11 @@ func new_match(seed_value: int, forced := "") -> void:
 	m.set_tasks(TASKS)
 	for c in SHOPS:
 		m.set_shop(c, SHOPS[c])
+	if not m.flags.perks:
+		m.set_flags({})
 	var me := pick_human(rng, forced)
 	human = {me: true}
+	m.live = {me: true}        # встреча ждёт решения человека
 	viewer = me
 	soul_seen = 0
 	enc_seen = 0
@@ -412,7 +435,9 @@ func new_match(seed_value: int, forced := "") -> void:
 	last_pos = {}
 	modal_queue.clear()
 	var kit: Dictionary = Content.ROLES[m.players[me].role_id]
-	log_lines = ["Вы — %s «%s»: %s." % ["искатель" if me == "S" else "прятун " + me, kit.name, kit.text]]
+	log_lines = []
+	_feed("Вы — %s «%s»: %s." % ["искатель" if me == "S" else "прятун " + me, kit.name, kit.text], "★", COL.ochre)
+	_feed("Ветер дует %s, на локации: %s." % [m.WIND_NAMES[m.wind], m.weather], "≈", COL.cold)
 	paint.material.set_shader_parameter("seed", float(seed_value % 1000))
 	light.material.set_shader_parameter("seed", float(seed_value % 97))
 	if not rules_seen:
@@ -422,10 +447,21 @@ func new_match(seed_value: int, forced := "") -> void:
 
 
 ## Боты отдают приказы, пока очередь не дойдёт до человека (или до конца партии).
+## Боты отдают приказы, пока очередь не дойдёт до человека (или до конца партии).
 func _advance() -> void:
 	var guard := 0
 	while m.phase != Match.Phase.OVER and guard < 1000:
 		guard += 1
+		if m.phase == Match.Phase.ENCOUNTER:
+			if not human.is_empty() and not m.pending_encounter(viewer).is_empty():
+				_ask_encounter()
+				break
+			if human.is_empty():
+				m.live.clear()         # автопрогон: решают по умолчанию
+			m._run_encounters()
+			if m.phase == Match.Phase.ENCOUNTER:
+				break
+			continue
 		if m.players[viewer].caught and human.has(viewer) and m.phase == Match.Phase.HIDERS and soul_seen < m.turn and m.turn >= stop_turn:
 			soul_seen = m.turn       # душа смотрит ход и может подать знак, «Дальше» — следующий
 			break
@@ -435,6 +471,7 @@ func _advance() -> void:
 		var id: String = pending[0]
 		if human.get(id, false) and m.turn >= stop_turn:
 			_reset_input()
+			_digest()
 			break
 		var before := m.events.size()
 		var o := Bots.hider_order(m, id, rng) if m.players[id].role == Match.Role.HIDER else Bots.seeker_order(m, id, rng)
@@ -445,74 +482,181 @@ func _advance() -> void:
 	if m.phase == Match.Phase.OVER and human.has(viewer):
 		var who := "Победили искатели" if m.winner == Match.Role.SEEKER else "Победили прятуны"
 		var mine: bool = m.winner == m.players[viewer].role and (m.winner_id == "" or m.winner_id == viewer)
-		modal_queue.append("[font_size=22]%s[/font_size]\n\n%s%s\n\nНажмите «Новая партия» (R)." % [who + (" — лучший %s" % m.winner_id if m.winner_id != "" else ""),
-			"[color=#d9a64a]Вы выиграли.[/color]" if mine else "[color=#b2553f]Вы проиграли.[/color]",
-			"\nЗадачи прятунов: %d из %d. Ходов сыграно: %d." % [m.tasks_done, Match.TASKS_TO_WIN, m.turn]])
+		modal_queue.append("[font_size=22]%s[/font_size]\n[color=#9a9078]%s.[/color]\n\n%s\n\nКамни: %d из %d нужных. Ходов сыграно: %d.\n\nНажмите «Новая партия» (R)." % [who + (" — лучший %s" % m.winner_id if m.winner_id != "" else ""), m.win_reason.capitalize() if false else m.win_reason,
+			"[color=#d9a64a]Вы выиграли.[/color]" if mine else "[color=#b2553f]Вы проиграли.[/color]", m.tasks_done, Match.TASKS_TO_WIN, m.turn])
+		_feed("Конец партии: %s — %s." % [who.to_lower(), m.win_reason], "★", COL.ochre)
 		_next_modal()
 	_redraw()
 
 
 func _pending() -> Array:
+	if m.phase != Match.Phase.HIDERS and m.phase != Match.Phase.SEEKERS:
+		return []
 	var role := Match.Role.HIDER if m.phase == Match.Phase.HIDERS else Match.Role.SEEKER
 	return m.players.values().filter(func(p): return p.role == role and not p.caught and not m.orders.has(p.id)).map(func(p): return p.id)
 
 
 func _collect(before: int) -> void:
 	for e in m.events.slice(before):
-		if e.begins_with("встреча") or (e.contains("взял перк") and not e.begins_with(viewer + " ")) or (e.contains(" купил ") and not e.begins_with(viewer + " ")):
-			continue                 # встречи — отдельным окном; чужие перки и покупки игрок не видит
-		log_lines.append(_humanize(e))
+		var f := _humanize(e)
+		if not f.is_empty():
+			_feed(f.text, f.icon, f.col)
 
 
-## ponytail: журнал показывает события всех, включая имена прятунов; для сети — фильтровать по view_for.
-func _humanize(e: String) -> String:
-	if e.contains("выполнил задачу"):
-		return "Выполнена задача (" + e.get_slice("(", 1)
+func _feed(text: String, icon: String, col: Color) -> void:
+	log_lines.append({turn = m.turn, icon = icon, text = text, col = col})
+	if log_lines.size() > 60:
+		log_lines = log_lines.slice(-60)
+
+
+## Сводка улик к ходу человека — из view_for(), то есть только то, что он вправе знать.
+func _digest() -> void:
+	var v := m.view_for(viewer)
+	var me: Dictionary = v.me
+	if v.alarms.size() > 0:
+		_feed("Тревога: %d отметк%s на карте — там только что был прятун." % [v.alarms.size(), "а" if v.alarms.size() == 1 else "и"], "▲", COL.rust)
+	if v.noises.size() > 0:
+		_feed("Слышен шум обряда %s." % Match.DIRS[Match.direction(me.pos, v.noises[0])], "◆", COL.paper)
+	if v.crows.size() > 0:
+		_feed("Вороны взлетели — кто-то под кроной (отмечено).", "✕", COL.muted)
+	if v.signals.size() > 0:
+		_feed("Душа подаёт знак (отмечено).", "●", COL.soul)
+
+
+## Событие ядра → строка ленты с учётом того, что игрок вправе знать. {} — не показывать.
+func _humanize(e: String) -> Dictionary:
+	var seeker: bool = m.players[viewer].role == Match.Role.SEEKER
+	var mine := e.begins_with(viewer + " ")
+	if e.begins_with("встреча") or e.begins_with("конец партии"):
+		return {}                        # встречи — отдельным окном, конец — итогом
+	if (e.contains("взял перк") or e.contains(" купил ")) and not mine:
+		return {}                        # чужие перки и покупки не видны
+	if e.contains("начал обряд"):
+		var prog := e.get_slice("(", 1).trim_suffix(")").replace(" из ", "/")
+		return {text = "Начат обряд у камня (%s) — его видно сквозь туман. Скорее туда!" % prog, icon = "◆", col = COL.ochre} if seeker else {text = e.get_slice(" ", 0) + " ведёт обряд у камня (%s)." % prog, icon = "◆", col = COL.paper}
+	if e.contains("завершил обряд"):
+		var n := e.get_slice("(", 1).trim_suffix(")")
+		return {text = ("Прятуны завершили обряд: камней %s." if seeker else e.get_slice(" ", 0) + " завершил обряд: камней %s.") % n.replace(" из ", "/"), icon = "◆", col = COL.ochre}
 	if e.begins_with("капкан"):
-		return "Сработал капкан — на карте тревога."
-	return e[0].to_upper() + e.substr(1) + "."
+		return {text = "Сработал капкан — на карте тревога." if seeker else "Кто-то из наших задел капкан — искатель знает место.", icon = "▲", col = COL.rust}
+	if e.contains("попал в силок"):
+		return {text = "Вы попали в силок: ход не двигаетесь и уязвимы." if seeker else "Искатель попал в силок — можно напасть!", icon = "✕", col = COL.ochre}
+	if e.contains("теряет дух"):
+		return {text = "Искатель теряет дух: осталось %s." % e.get_slice("(", 1).trim_suffix(")"), icon = "✦", col = COL.rust}
+	if e.begins_with("обыск:"):
+		if not seeker:
+			return {text = "Искатель нашёл в стогу " + e.get_slice(" ", 1) + "!", icon = "⌕", col = COL.rust} if e.ends_with("найден") else {}
+		return {text = {"пусто": "Обыск: пусто — клетка отмечена.", "найден силок": "Обыск: найден и снят силок."}.get(e.substr(7), "Обыск: в стогу кто-то есть!"), icon = "⌕", col = COL.paper}
+	if e.contains("вышел из укрытия") or e.contains("хотел напасть"):
+		return {} if seeker or not mine else {text = "Вы вышли из стога." if e.contains("укрытия") else "Напасть не на кого: искатель не уязвим.", icon = "·", col = COL.muted}
+	if e.contains(" выдал "):
+		return {text = "Предательство: искатель узнал место одного из прятунов.", icon = "▲", col = COL.rust}
+	if e.begins_with("раунд"):
+		return {text = e.capitalize() if false else "Р" + e.substr(1) + ".", icon = "◎", col = COL.rust}
+	if e.begins_with("ветер"):
+		return {text = "В" + e.substr(1) + ".", icon = "≈", col = COL.cold}
+	return {text = e[0].to_upper() + e.substr(1) + ".", icon = "·", col = COL.paper}
 
 
 func _explain_encounters() -> void:
+	const RES := {caught = "прятун пойман", stunned = "искатель оглушён", escaped = "прятун ушёл"}
 	while enc_seen < m.encounters.size():
 		var e: Dictionary = m.encounters[enc_seen]
 		enc_seen += 1
-		if not human.has(viewer) or (viewer != e.seeker and viewer != e.hider):
-			if human.has(viewer):
-				log_lines.append("Встреча %s и %s: %s." % [e.seeker, e.hider, {caught = "прятун пойман", stunned = "искатель оглушён", escaped = "прятун сбежал"}[e.r.result]])
-			continue
-		modal_queue.append(_encounter_text(e))
+		var mine: bool = viewer == e.seeker or viewer == e.hider
+		if human.has(viewer):
+			_feed("Встреча %s и %s: %s." % [e.seeker, e.hider, RES[e.r.result]], "⚔", COL.rust if e.r.result == "caught" else COL.ochre)
+		if mine and human.has(viewer):
+			modal_queue.append(_encounter_text(e))
 	_next_modal()
+
+
+const CHOICE_NAMES := {grab = "схватить", cutoff = "отрезать путь", blind = "ослепить фонарём", flee = "бежать", fight = "драться", decoy = "бросить приманку"}
 
 
 func _encounter_text(e: Dictionary) -> String:
 	var r: Dictionary = e.r
 	var me_seeker: bool = viewer == e.seeker
 	var t := "[font_size=22]Встреча: %s и %s[/font_size]\n" % [e.seeker, e.hider]
-	t += "[color=#9a9078]Искатель оказался рядом (1 клетка) — бросаются кости d20.[/color]\n\n"
-	t += "[b]1. Инициатива[/b] — d20 + ловкость. Кто выше, тот выбирает, что делать.\n"
-	t += "Искатель %d, прятун %d." % r.initiative
-	if e.tracked:
-		t += " Искатель шёл по свежему следу — бросал [color=#d9a64a]с преимуществом[/color] (лучший из двух d20)."
-	if e.ambushed:
-		t += " Прятун не чуял искателя — бросал [color=#b2553f]с помехой[/color] (худший из двух d20)."
-	t += "\n"
-	var hider_first: bool = r.initiative[1] >= r.initiative[0]
-	t += ("Прятун успел первым и выбрал «%s».\n\n" % ("побег" if r.choice == "flee" else "бой")) if hider_first else "Искатель успел первым — прятуну остаётся только драться.\n\n"
-	if r.has("flee"):
-		t += "[b]2. Побег[/b] — d20 + ловкость: прятун %d против искателя %d. " % r.flee
-		t += "Прятун отбежал на 2 клетки.\n" if r.result == "escaped" else "Не убежал — дерётся уставшим, с помехой.\n"
-	if r.has("fight"):
-		t += "[b]%s. Бой[/b] — d20 + сила: искатель %d против прятуна %d.\n" % ["3" if r.has("flee") else "2", r.fight[0], r.fight[1]]
+	if e.by_hider:
+		t += "[color=#d9a64a]Прятун напал сам%s.[/color]\n" % (" из стога" if e.from_hide else "")
+	t += "Искатель выбрал [b]«%s»[/b], прятун — [b]«%s»[/b].\n\n" % [CHOICE_NAMES[r.s_choice], CHOICE_NAMES[r.h_choice]]
+	if r.roll.is_empty():
+		t += "Приманка увела искателя — броска не было.\n"
+	else:
+		var stat := "ловкость" if r.kind == "flee" else "сила"
+		t += "[b]%s[/b]: d20 + %s — прятун [b]%d[/b], искатель [b]%d[/b].\n" % ["Погоня" if r.kind == "flee" else "Драка", stat, r.roll[0], r.roll[1]]
+		var why: Array = []
+		if e.tracked:
+			why.append("искатель шёл по свежему следу — [color=#d9a64a]преимущество[/color] ему")
+		if e.ambushed:
+			why.append("прятун застигнут врасплох — [color=#b2553f]помеха[/color] ему")
+		if e.by_hider:
+			why.append("нападение — преимущество прятуну, помеха искателю в драке")
+		if e.get("tired", false):
+			why.append("у прятуна нет сил бежать — помеха")
+		if r.h_choice == "decoy" and r.s_choice == "cutoff":
+			why.append("путь отрезан — приманка не сработала, пришлось бежать")
+		elif r.s_choice == "cutoff":
+			why.append("отрезанный путь мешает бегу, но в драке мешает самому искателю")
+		elif r.s_choice == "blind":
+			why.append("фонарь слепит в драке, но в погоне помогает прятуну")
+		if not why.is_empty():
+			t += "[color=#9a9078]" + "; ".join(why) + ".[/color]\n"
 	t += "\n[font_size=18]"
 	match r.result:
 		"caught":
 			t += "Прятун пойман и становится душой." + (" Ваша сила +1, +3 монеты." if me_seeker else " Вы — душа: видите искателя и подаёте знаки своим.")
 		"stunned":
-			t += "Искатель оглушён на 2 хода: скорость вдвое ниже." + (" Прятун +2 очка." if not me_seeker else "")
+			t += "Искатель оглушён на 2 хода: скорость вдвое ниже."
+			if r.vulnerable:
+				t += " [color=#b2553f]Он был уязвим — теряет 1 дух.[/color]"
 		"escaped":
-			t += "Прятун сбежал."
+			t += "Прятун ушёл на 2 клетки."
 	return t + "[/font_size]"
+
+
+## Встреча ждёт решения: окно с тремя тайными выборами.
+func _ask_encounter() -> void:
+	var e := m.pending_encounter(viewer)
+	var me: Dictionary = m.players[viewer]
+	var seeker: bool = me.role == Match.Role.SEEKER
+	var foe: String = e.hider if seeker else e.seeker
+	var t := "[font_size=22]Встреча с %s[/font_size]\n" % ("прятуном " + foe if seeker else "искателем")
+	if e.by_hider:
+		t += "[color=#d9a64a]%s[/color]\n" % ("На вас напали!" if seeker else "Вы напали на искателя.")
+	elif e.ambushed and not seeker:
+		t += "[color=#b2553f]Вас застигли врасплох — бросок с помехой.[/color]\n"
+	t += "Выберите тайно — соперник выбирает одновременно.\n\n"
+	if seeker:
+		t += "[b]Схватить[/b] — честная проверка без поправок.\n[b]Отрезать путь[/b] — против бега: помеха прятуну, приманка не сработает; против драки: помеха вам.\n[b]Ослепить фонарём[/b] — против драки: помеха прятуну; против бега: преимущество ему."
+	else:
+		t += "[b]Бежать[/b] — d20 + ловкость; выиграл — уходишь на 2 клетки, проиграл — пойман. Стоит %d выносливости (у вас %d)%s.\n" % [Match.FLEE_COST, me.stamina, ", без сил — с помехой" if me.stamina < Match.FLEE_COST else ""]
+		t += "[b]Драться[/b] — d20 + сила; выиграл — искатель оглушён на 2 хода%s, проиграл — пойман.\n" % (" и [color=#b2553f]теряет дух[/color]" if Match.new(m.grid).vulnerable(m.players[e.seeker]) or e.from_hide else "")
+		t += "[b]Приманка[/b] (×%d) — уходишь без броска, если искатель не отрезал путь." % me.items.decoy
+	modal_queue.push_front(t)
+	modal.visible = false
+	_next_modal()
+	for ch in modal_choices.get_children():
+		ch.queue_free()
+	var opts: Array = Match.SEEKER_CHOICES if seeker else Match.HIDER_CHOICES
+	for i in opts.size():
+		var c: String = opts[i]
+		var b := _button(modal_choices, "%d · %s" % [i + 1, CHOICE_NAMES[c].left(1).to_upper() + CHOICE_NAMES[c].substr(1)], func(): _choose(c), "")
+		b.disabled = c == "decoy" and me.items.decoy <= 0
+	modal_ok.visible = false
+
+
+func _choose(c: String) -> void:
+	if m.choose(viewer, c) != "":
+		return
+	for ch in modal_choices.get_children():
+		ch.queue_free()
+	modal_ok.visible = true
+	modal.visible = false
+	var before := m.events.size()
+	_collect(before)
+	_advance()
 
 
 func _rules_text() -> String:
@@ -521,20 +665,19 @@ func _rules_text() -> String:
 	var t := ""
 	if me.role == Match.Role.SEEKER:
 		t = "[font_size=22]Вы — искатель «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [kit.name, kit.text]
-		t += "[b]Цель:[/b] поймать всех прятунов до конца 12-го хода. Если прятуны выполнят 3 задачи или доживут — победа за ними.\n\n"
-		t += "[b]Ход:[/b] сначала прячутся прятуны, потом вы. Кликните клетку в подсвеченном ромбе, затем «Сделать ход».\n\n"
-		t += "[b]Что вы видите:[/b] всё внутри круга фонаря. За кругом — только свежие следы. Надпись «Круг» говорит, как далеко ближайший прятун: [i]рядом[/i] ≤ 2 клеток, [i]близко[/i] ≤ 5, [i]далеко[/i].\n\n"
-		t += "[b]Подсказки:[/b] голоса навыков (жёлтый — уверенный, никогда не лжёт; серый — догадка), тревоги капканов, шум от задач.\n\n"
-		t += "[b]Встреча:[/b] закончите ход рядом с прятуном — будет бросок d20. Шли по свежему следу — бросаете с преимуществом.\n\n"
-		t += "[b]Раунды:[/b] каждые 3 хода зона сужается (рыжая рамка), вы выбираете перк. Монеты: +1 за ход, +1 за тревогу, +3 за поимку — тратьте в своей лавке."
+		t += "[b]Цель:[/b] не дать прятунам завершить %d обряда у камней до конца %d-го хода — поймайте всех или дождитесь конца. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы стали жертвой.\n\n" % [Match.TASKS_TO_WIN, Match.MAX_TURNS, Match.SPIRIT]
+		t += "[b]Ход:[/b] сначала прячутся прятуны, потом вы. Кликните клетку в подсвеченной зоне, затем «Сделать ход». Рывок (Q) — дальше, но тратит выносливость.\n\n"
+		t += "[b]Что вы видите:[/b] всё в свете фонаря, кроме спрятанных в стогах. [b]Круг близости[/b] вокруг вас: широкий синий — прятуны далеко, жёлтый — близко (3–5 клеток), тесный красный — рядом (1–2). Круг «рядом», а в свете никого — обыщите стог (F).\n\n"
+		t += "[b]Улики:[/b] шум обряда (кольца), тревоги капканов, вороны, следы. «Выслеживание» читает только видимый след, «Нюх» — запах по ветру. Жёлтый голос уверен и не лжёт.\n\n"
+		t += "[b]Встреча:[/b] закончите ход рядом с прятуном — оба тайно выбираете действие, затем d20. Каждые 3 хода зона-круг сужается."
 	else:
 		t = "[font_size=22]Вы — прятун %s «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [viewer, kit.name, kit.text]
-		t += "[b]Цель:[/b] дожить до конца 12-го хода [i]или[/i] вместе выполнить 3 задачи (белые камни). Если поймают всех — победа искателя.\n\n"
-		t += "[b]Ход:[/b] прятуны ходят одновременно, потом искатель. Кликните клетку, затем «Сделать ход».\n\n"
-		t += "[b]Следы:[/b] каждый шаг оставляет след на 3 хода. В деревьях следов нет. Искатель видит свежие следы у своего круга.\n\n"
-		t += "[b]Чутьё:[/b] вы видите искателя в радиусе %d клеток, голос «Страх» предупреждает о шагах.\n\n" % (Match.SENSE_BASE + me.sense)
-		t += "[b]Встреча:[/b] если искатель рядом — бросок d20. Заранее выберите: побег или бой (кнопка «При встрече»).\n\n"
-		t += "[b]Монеты:[/b] задача +2, бурелом +1. Лавка (синий навес) продаёт плащ, приманку, траву. [b]Зона:[/b] каждые 3 хода сужается — вне её вас выдаст."
+		t += "[b]Цель:[/b] вместе завершить %d обряда у камней (белые ромбы) до конца %d-го хода. Просто дожить мало.\n\n" % [Match.TASKS_TO_WIN, Match.MAX_TURNS]
+		t += "[b]Обряд:[/b] дойдите до камня, затем «Обряд» (E) — %d хода подряд стоя на месте. Каждый ход обряда шумит: искатель слышит на 7 клеток, по ветру — дальше.\n\n" % Match.TASK_WORK
+		t += "[b]Прятаться:[/b] в стогу «Спрятаться» (Z) — невидимы даже в свете фонаря, но искатель может обыскать стог. В деревьях следов нет.\n\n"
+		t += "[b]Страх[/b] — ваш круг близости: чем ближе искатель, тем теснее и краснее. «Дым» значит, что вы с подветренной стороны и он вас не учует.\n\n"
+		t += "[b]Охота хитростью:[/b] силок (N) на соседнюю клетку — искатель его не видит. Попавший в силок или оглушённый уязвим: «Напасть» (A); победа в драке отнимает у него дух. Дух 0 — победа прятунов.\n\n"
+		t += "[b]Встреча:[/b] тайно выберите — бежать, драться или приманка. Бег стоит %d выносливости. Зона-круг каждые 3 хода сужается — вне её вас выдаст." % Match.FLEE_COST
 	return t
 
 
@@ -570,6 +713,20 @@ func _set_aim(k: String) -> void:
 	_redraw()
 
 
+func _toggle(k: String) -> void:
+	if order_extra.get(k, false):
+		order_extra.erase(k)
+	else:
+		order_extra[k] = true
+		if k == "ritual":
+			target = m.players[viewer].pos      # обряд — стоя на месте
+		if k == "hide":
+			order_extra.erase("ritual")
+	if not _reachable().has(target):
+		target = m.players[viewer].pos
+	_redraw()
+
+
 # ---------- обновление экрана ----------
 
 func _redraw() -> void:
@@ -587,8 +744,13 @@ func _ang(id: String) -> float:
 	return Vector2(facing.get(id, Vector2i(0, -1))).angle() + PI / 2
 
 
+## Круг близости (M2): тем теснее и горячее, чем ближе соперник.
+const BAND_R := {"далеко": 5.5, "близко": 3.5, "рядом": 2.0}
+const BAND_COL := {"далеко": Color("#8fb0d8"), "близко": Color("#d9a64a"), "рядом": Color("#e0603a")}
+
+
 func _ring_r(v: Dictionary) -> float:
-	return (v.lamp + 0.5) * C if v.lamp > 0 else (Match.SENSE_BASE + v.me.sense + 0.5) * C
+	return (v.lamp + 0.5) * C if v.lamp > 0 else (m.sense_radius(m.players[viewer]) + 0.5) * C
 
 
 func _update_light() -> void:
@@ -607,10 +769,11 @@ func _update_light() -> void:
 	mat.set_shader_parameter("dark", tl.dark if not v.me.caught else 0.0)
 	mat.set_shader_parameter("shade", Vector3(tl.shade.r, tl.shade.g, tl.shade.b))
 	mat.set_shader_parameter("fog_col", Vector3(tl.fog.r, tl.fog.g, tl.fog.b))
-	mat.set_shader_parameter("fog_a", tl.fog_a)
 	mat.set_shader_parameter("light_col", Vector3(tl.light.r, tl.light.g, tl.light.b))
-	var zr := _zone_rect(v.zone.center, mini(v.zone.radius, 20))
-	mat.set_shader_parameter("zone_px", Vector4(zr.position.x, zr.position.y, zr.end.x, zr.end.y))
+	mat.set_shader_parameter("zone_c", _center(v.zone.center))
+	mat.set_shader_parameter("zone_r", (v.zone.radius + 0.5) * C if v.zone.radius < 20 else 99999.0)
+	mat.set_shader_parameter("wind", Vector2(v.wind).angle())
+	mat.set_shader_parameter("fog_a", tl.fog_a * (1.8 if v.weather == "туман" else 1.0))
 	frame.material.set_shader_parameter("map_size", Vector2(MAPW, MAPW))
 	var lm: ShaderMaterial = lamp.material
 	lm.set_shader_parameter("map_size", Vector2(MAPW, MAPW))
@@ -621,29 +784,75 @@ func _update_light() -> void:
 	lm.set_shader_parameter("light_col", Vector3(tl.light.r, tl.light.g, tl.light.b))
 
 
+func _pips(n: int, total: int, on: String, off := "#4a4438") -> String:
+	return "[color=%s]%s[/color][color=%s]%s[/color]" % [on, "●".repeat(clampi(n, 0, total)), off, "○".repeat(maxi(0, total - n))]
+
+
+func _chip(text: String, col: Color) -> String:
+	return "[bgcolor=#%s][color=#%s] %s [/color][/bgcolor] " % [Color(col, 0.22).to_html(), col.to_html(false), text]
+
+
+const WIND_ARROW := {Vector2i(0, 1): "↓", Vector2i(0, -1): "↑", Vector2i(1, 0): "→", Vector2i(-1, 0): "←"}
+const WEATHER_TEXT := {"ясно": "ясно", "туман": "густой туман: фонарь и чутьё −1", "дождь": "дождь: следы живут 2 хода", "листва": "сухая листва: рывок слышно", "вороны": "вороны: под кронами выдают"}
+
+
 func _update_ui() -> void:
 	var v := m.view_for(viewer)
 	var me: Dictionary = v.me
 	var kit: Dictionary = Content.ROLES.get(me.role_id, {name = "", text = ""})
 	var seeker: bool = me.role == Match.Role.SEEKER
 	var my_turn: bool = _pending().has(viewer)
-	var tod: String = {"day": "день", "dusk": "сумерки", "night": "ночь"}[v.time]
 	var head := "[font_size=21][color=%s]%s «%s»[/color][/font_size]\n" % [("#c0503c" if seeker else ("#a6e0d8" if me.caught else "#8fb0d8")), "Искатель" if seeker else ("Душа " + viewer if me.caught else "Прятун " + viewer), kit.name]
-	head += "[color=#9a9078]Цель: %s[/color]" % ("поймать всех прятунов до конца 12-го хода" if seeker else ("помогать своим знаками" if me.caught else "дожить до 12-го хода или вместе выполнить %d задачи" % v.tasks_to_win))
+	head += "[color=#9a9078]Цель: %s[/color]" % ("не дать завершить %d обряда — ловите прятунов, берегите дух" % v.tasks_to_win if seeker else ("помогать своим знаками" if me.caught else "вместе завершить %d обряда у камней" % v.tasks_to_win))
 	ui.head.text = head
-	var zone_txt := "вся карта" if v.zone.radius > 20 else "%d кл. от центра" % v.zone.radius
-	var st := "[color=#9a9078]Ход [color=#e6dcc0]%d[/color] из %d · раунд %d · %s · зона: %s · задачи %d/%d[/color]\n" % [v.turn, Match.MAX_TURNS, v.round, tod, zone_txt, v.tasks_done, v.tasks_to_win]
-	if seeker:
-		var bands := {"рядом": "ближайший прятун в 1–2 клетках", "близко": "ближайший прятун в 3–5 клетках", "далеко": "все прятуны дальше 5 клеток"}
-		st += "[font_size=26][color=#d9a64a]Круг: %s[/color][/font_size]  [color=#9a9078]— %s[/color]\n" % [v.band, bands[v.band]]
-	var inv: Array = []
-	for k in me.items:
-		if me.items[k] > 0:
-			inv.append("%s ×%d" % [Content.ITEMS[k].name, me.items[k]])
-	st += "Монеты [b]%d[/b] · очки %d · сила %d · ловкость %d · скорость %d кл.\nСнаряжение: %s" % [me.coins, me.points, me.strength, me.agility, m.speed(m.players[viewer]), ", ".join(inv) if inv else "—"]
-	if me.stunned > 0:
-		st += "\n[color=#b2553f]Оглушён ещё %d хода: скорость вдвое ниже.[/color]" % me.stunned
-	ui.status.text = st
+
+	# --- дашборд: партия ---
+	var d := "[font_size=12][color=#9a9078]ХОД[/color][/font_size] [b]%d[/b][color=#6a6252]/%d[/color]   " % [v.turn, Match.MAX_TURNS]
+	var stones := ""
+	for t in v.tasks:
+		stones += "[color=%s]%s[/color]" % ["#f2ead6" if t.done else ("#d9a64a" if t.work > 0 else "#4a4438"), "◆" if t.done or t.work > 0 else "◇"]
+	d += "[font_size=12][color=#9a9078]КАМНИ[/color][/font_size] %s [b]%d[/b][color=#6a6252]/%d[/color]   " % [stones, v.tasks_done, v.tasks_to_win]
+	d += "[font_size=12][color=#9a9078]ЗОНА[/color][/font_size] %s\n" % ("вся карта" if v.zone.radius > 20 else "%d кл." % v.zone.radius)
+	d += "[font_size=12][color=#9a9078]ВЕТЕР[/color][/font_size] [color=#8fb0d8][b]%s[/b] %s[/color] · [color=#9a9078]%s[/color]\n" % [WIND_ARROW[v.wind], v.wind_name, WEATHER_TEXT.get(v.weather, v.weather)]
+	# --- дашборд: я ---
+	if not me.caught:
+		var band_word := {"далеко": "далеко", "близко": "близко", "рядом": "РЯДОМ"}
+		var bc: Color = BAND_COL.get(v.band, COL.muted)
+		if seeker:
+			d += "\n[font_size=12][color=#9a9078]ДУХ[/color][/font_size]  [font_size=20]%s[/font_size]" % _pips(me.spirit, v.spirit_max, "#e0603a")
+			d += "     [font_size=12][color=#9a9078]КРУГ[/color][/font_size] [font_size=18][color=#%s]%s[/color][/font_size]\n" % [bc.to_html(false), band_word[v.band]]
+		else:
+			var fear: int = {"далеко": 1, "близко": 2, "рядом": 3}[v.band]
+			d += "\n[font_size=12][color=#9a9078]СТРАХ[/color][/font_size]  [font_size=20]%s[/font_size] [color=#%s]%s[/color]\n" % [_pips(fear, 3, "#" + bc.to_html(false)), bc.to_html(false), {1: "искатель далеко", 2: "искатель близко", 3: "искатель рядом!"}[fear]]
+		d += "[font_size=12][color=#9a9078]СИЛЫ[/color][/font_size]  [font_size=16]%s[/font_size] [color=#6a6252]%d/%d · рывок −%d, бег −%d[/color]\n" % [_pips(me.stamina, v.stamina_max, "#d9a64a"), me.stamina, v.stamina_max, Match.SPRINT_COST, Match.FLEE_COST]
+		# эффекты
+		var fx := ""
+		if me.stunned > 0:
+			fx += _chip("оглушён %d" % me.stunned, COL.rust)
+		if me.snared > 0:
+			fx += _chip("в силке", COL.rust)
+		if me.hidden:
+			fx += _chip("спрятан", COL.cold)
+		if me.cloak_turns > 0:
+			fx += _chip("плащ %d" % me.cloak_turns, COL.cold)
+		if me.oil_round == v.round and seeker:
+			fx += _chip("масло: фонарь +1", COL.ochre)
+		if me.relocate:
+			fx += _chip("перебежка +%d" % Match.RELOCATE, COL.cold)
+		for t in v.tasks:
+			if t.mine and t.work > 0 and not t.done:
+				fx += _chip("обряд %d/%d" % [t.work, v.task_work], COL.ochre)
+		if not seeker and not m.in_zone(me.pos):
+			fx += _chip("вне зоны!", COL.rust)
+		if fx != "":
+			d += "[font_size=12][color=#9a9078]СОСТОЯНИЕ[/color][/font_size]  " + fx + "\n"
+		var inv: Array = []
+		for k in me.items:
+			if me.items[k] > 0:
+				inv.append("%s ×%d" % [Content.ITEMS[k].name, me.items[k]])
+		d += "[color=#9a9078]сила %d · ловкость %d · шаг %d кл. · монеты %d · очки %d[/color]\n" % [me.strength, me.agility, m.speed(m.players[viewer], order_extra.get("sprint", false)), me.coins, me.points]
+		d += "[color=#9a9078]снаряжение:[/color] %s" % (", ".join(inv) if inv else "—")
+	ui.dash.text = d
 	ui.hint.text = "[color=#d9a64a]Сейчас:[/color] " + _hint(v, my_turn)
 
 	# выбор: перки или лавка
@@ -662,62 +871,110 @@ func _update_ui() -> void:
 
 	# кнопки действий
 	var alive: bool = not me.caught
+	var mark := func(k: String) -> String: return "◉ " if order_extra.get(k, false) or aim == k or (order_extra.has(k) and not order_extra[k] is bool) else ""
 	ui.go.text = ("Дальше ⏎" if me.caught else "Сделать ход ⏎")
 	ui.go.disabled = m.phase == Match.Phase.OVER or (alive and not my_turn)
+	ui.sprint.visible = alive
+	ui.sprint.disabled = not my_turn or me.stamina < Match.SPRINT_COST or me.snared > 0
+	ui.sprint.text = mark.call("sprint") + "Рывок (Q)"
+	var on_stone: bool = v.tasks.any(func(t): return t.pos == me.pos and not t.done)
+	ui.ritual.visible = not seeker and alive
+	ui.ritual.disabled = not my_turn or not on_stone
+	ui.ritual.text = mark.call("ritual") + "Обряд (E)"
+	ui.hide.visible = not seeker and alive
+	ui.hide.disabled = not my_turn or m.grid.get_cell(target) != Grid.Cell.HIDE
+	ui.hide.text = mark.call("hide") + "Спрятаться (Z)"
+	ui.attack.visible = not seeker and alive
+	ui.attack.disabled = not my_turn
+	ui.attack.text = mark.call("attack") + "Напасть (A)"
+	ui.snare.visible = not seeker and alive
+	ui.snare.disabled = not my_turn or me.items.snare <= 0
+	ui.snare.text = mark.call("snare") + "Силок ×%d (N)" % me.items.snare
+	ui.search.visible = seeker
+	ui.search.disabled = not my_turn
+	ui.search.text = mark.call("search") + "Обыск (F)"
 	ui.trap.visible = seeker
 	ui.trap.disabled = not my_turn or me.items.trap <= 0
-	ui.trap.text = ("◉ " if aim == "trap" or order_extra.has("trap") else "") + "Капкан ×%d (T)" % me.items.trap
+	ui.trap.text = mark.call("trap") + "Капкан ×%d (T)" % me.items.trap
 	ui.decoy.visible = not seeker and alive
 	ui.decoy.disabled = not my_turn or me.items.decoy <= 0
-	ui.decoy.text = ("◉ " if aim == "decoy" or order_extra.has("decoy") else "") + "Приманка ×%d (D)" % me.items.decoy
+	ui.decoy.text = mark.call("decoy") + "Приманка ×%d (D)" % me.items.decoy
 	var usable := _usable(me)
 	ui.use.visible = alive
 	ui.use.disabled = not my_turn or usable.is_empty()
 	var u: String = order_extra.get("use", "")
 	ui.use.text = ("◉ Использовать «%s» (U)" % Content.ITEMS[u].name) if u != "" else "Предмет (U)"
 	ui.use.tooltip_text = "Использовать предмет в этом ходу (нажимайте, чтобы перебрать):\n" + "\n".join(["oil", "cloak", "herb"].filter(func(k): return Content.ITEMS[k].side == me.role).map(func(k): return "%s — %s" % [Content.ITEMS[k].name, Content.ITEMS[k].text]))
-	ui.found.visible = not seeker and alive
-	ui.found.text = "При встрече: %s (F)" % ("бой" if on_found == "fight" else "побег")
 	ui.betray.visible = not seeker and alive and game_mode == "ffa"
 	ui.betray.text = ("◉ Выдать %s (X)" % order_extra.betray) if order_extra.has("betray") else "Выдать (X)"
 
-	# голоса и журнал
+	# лента событий: по ходам, свежий ход ярче
+	var lt := "[color=#9a9078]ЧТО ПРОИСХОДИТ[/color]\n"
+	var last_turn := -1
+	var shown: Array = log_lines.slice(-9)
+	for e in shown:
+		if e.turn != last_turn:
+			last_turn = e.turn
+			lt += "[font_size=11][color=#6a6252]— ход %d —[/color][/font_size]\n" % e.turn
+		var fresh: bool = e.turn >= v.turn - 1
+		var c: Color = e.col if fresh else Color(e.col, 0.55)
+		lt += "[color=#%s]%s  %s[/color]\n" % [c.to_html(), e.icon, e.text]
+	ui.log.text = lt.strip_edges()
 	var vt := "[color=#9a9078]ГОЛОСА НАВЫКОВ[/color]  [color=#6a6252][font_size=12]жёлтый — уверен и прав, серый — догадка[/font_size][/color]\n"
 	for vo in v.voices:
 		vt += "[color=%s][b]%s[/b] — %s[/color]\n" % ["#d9a64a" if vo.sure else "#a59c88", vo.skill.to_upper(), vo.text]
 	if v.voices.is_empty():
 		vt += "[color=#6a6252]Тишина.[/color]\n"
 	ui.voices.text = vt
-	var lt := "[color=#9a9078]ЧТО ПРОИЗОШЛО[/color]\n"
-	for line in log_lines.slice(-6):
-		lt += "[color=#cfc5aa]· %s[/color]\n" % line
-	ui.log.text = lt
 
 
 func _hint(v: Dictionary, my_turn: bool) -> String:
 	var me: Dictionary = v.me
 	if m.phase == Match.Phase.OVER:
 		return "партия окончена. «Новая партия» — сыграть ещё."
+	if m.phase == Match.Phase.ENCOUNTER:
+		return "встреча! Выберите действие в окне."
 	if me.caught:
 		return "вы — душа. Кликните клетку — живые прятуны увидят знак и услышат голос «Душа». «Дальше» — следующий ход."
 	if not my_turn:
 		return "ходят другие игроки…"
 	if not me.perk_choices.is_empty():
 		return "новый раунд — выберите перк кнопкой ниже (или он выберется сам при ходе)."
-	if aim == "trap":
-		return "кликните [b]соседнюю[/b] клетку — туда встанет капкан."
-	if aim == "decoy":
-		return "кликните клетку не дальше %d от себя — туда полетит приманка." % me.decoy_reach
+	match aim:
+		"trap": return "кликните [b]соседнюю[/b] клетку — туда встанет капкан."
+		"snare": return "кликните [b]соседнюю[/b] с целью клетку — туда встанет силок."
+		"search": return "кликните клетку рядом с местом, куда идёте (или его самого) — её обыщете."
+		"decoy": return "кликните клетку не дальше %d от себя — туда полетит приманка." % me.decoy_reach
 	var plan: Array = []
 	if target != me.pos:
 		plan.append("идёте на %d кл." % Grid.dist(target, me.pos))
+	var names := {sprint = "рывок", ritual = "ведёте обряд", hide = "прячетесь в стогу", attack = "нападаете при случае", trap = "ставите капкан", snare = "ставите силок", search = "обыскиваете клетку", decoy = "бросаете приманку"}
 	for k in order_extra:
-		plan.append({"trap": "ставите капкан", "decoy": "бросаете приманку", "buy": "покупаете «%s»" % Content.ITEMS.get(str(order_extra[k]), {name = ""}).name, "use": "используете «%s»" % Content.ITEMS.get(str(order_extra[k]), {name = ""}).name, "betray": "выдаёте %s" % order_extra[k]}[k])
+		if names.has(k):
+			plan.append(names[k])
+		elif k == "buy" or k == "use":
+			plan.append(("покупаете «%s»" if k == "buy" else "используете «%s»") % Content.ITEMS[order_extra[k]].name)
+		elif k == "betray":
+			plan.append("выдаёте %s" % order_extra[k])
 	var t := ""
 	if me.role == Match.Role.SEEKER:
-		t = "кликните клетку в светлом ромбе — туда пойдёте. Ищите следы, тревоги ◯ и шум от задач."
+		var lead := ""
+		if v.tasks.any(func(x): return x.work > 0 and not x.done):
+			lead = "[color=#e0603a]Идёт обряд — камень светится. Сорвите его![/color] "
+		elif v.band == "рядом" and not v.others.any(func(o): return o.role == Match.Role.HIDER and not o.caught):
+			lead = "Круг «рядом», а в свете никого — обыщите стог (F). "
+		t = lead + "Кликните клетку в подсвеченной зоне. Улики: шум, тревоги ▲, вороны, следы."
 	else:
-		t = "кликните клетку, куда спрятаться. Деревья скрывают следы, белые камни — задачи."
+		var stone: bool = v.tasks.any(func(x): return x.pos == me.pos and not x.done)
+		if stone:
+			t = "вы у камня — «Обряд» (E), чтобы вести его этот ход (стоя на месте). Искатель увидит светящийся камень."
+		elif m.grid.get_cell(me.pos) == Grid.Cell.HIDE or m.grid.get_cell(target) == Grid.Cell.HIDE:
+			t = "стог — «Спрятаться» (Z): станете невидимы даже в свете фонаря."
+		else:
+			t = "идите к камню (белый ромб). Стога прячут, деревья скрывают следы."
+		for o in v.others:
+			if o.role == Match.Role.SEEKER and o.get("vulnerable", false):
+				t = "[color=#d9a64a]Искатель уязвим — подойдите вплотную и «Напасть» (A)![/color] " + t
 	if v.shops.has(me.pos):
 		t = "вы в своей лавке — купите что-нибудь кнопкой ниже. " + t
 	if not plan.is_empty():
@@ -739,6 +996,11 @@ func _toggle_buy(id: String) -> void:
 
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev is InputEventKey and ev.pressed:
+		if modal.visible and modal_choices.get_child_count() > 0:
+			if ev.keycode >= KEY_1 and ev.keycode <= KEY_3:
+				var opts: Array = Match.SEEKER_CHOICES if m.players[viewer].role == Match.Role.SEEKER else Match.HIDER_CHOICES
+				_choose(opts[ev.keycode - KEY_1])
+			return
 		if modal.visible and ev.keycode in [KEY_ENTER, KEY_SPACE, KEY_KP_ENTER, KEY_ESCAPE]:
 			_close_modal()
 			return
@@ -758,7 +1020,23 @@ func _unhandled_input(ev: InputEvent) -> void:
 				if not ui.decoy.disabled and ui.decoy.visible:
 					_set_aim("decoy")
 			KEY_F:
-				on_found = "fight" if on_found == "flee" else "flee"
+				if ui.search.visible and not ui.search.disabled:
+					_set_aim("search")
+			KEY_N:
+				if ui.snare.visible and not ui.snare.disabled:
+					_set_aim("snare")
+			KEY_Q:
+				if ui.sprint.visible and not ui.sprint.disabled:
+					_toggle("sprint")
+			KEY_E:
+				if ui.ritual.visible and not ui.ritual.disabled:
+					_toggle("ritual")
+			KEY_Z:
+				if ui.hide.visible and not ui.hide.disabled:
+					_toggle("hide")
+			KEY_A:
+				if ui.attack.visible and not ui.attack.disabled:
+					_toggle("attack")
 			KEY_U:
 				_cycle_use(me)
 			KEY_X:
@@ -789,23 +1067,30 @@ func _unhandled_input(ev: InputEvent) -> void:
 			return
 		if m.players[viewer].caught:
 			var err := m.soul_signal(viewer, c)
-			log_lines.append("Вы подали знак." if err == "" else "Нельзя: " + err)
-		elif aim == "trap":
-			if Grid.dist(c, m.players[viewer].pos) == 1 and m.grid.passable(c):
-				order_extra.trap = c
+			_feed("Вы подали знак." if err == "" else "Нельзя: " + err, "●", COL.soul)
+		elif aim in ["trap", "snare", "search"]:
+			var from: Vector2i = target       # ставят и обыскивают с клетки, куда придут
+			var near: bool = Grid.dist(c, from) <= (0 if aim != "search" else 1) + (1 if aim != "search" else 0) and m.grid.passable(c)
+			if aim == "snare" and c == from:
+				near = false
+			if near:
+				order_extra[aim] = c
 				aim = ""
 			else:
-				log_lines.append("Капкан — только на соседнюю проходимую клетку.")
+				_feed("%s — только на соседнюю с местом хода клетку." % {"trap": "Капкан", "snare": "Силок", "search": "Обыск"}[aim], "·", COL.muted)
 		elif aim == "decoy":
 			if Grid.dist(c, m.players[viewer].pos) <= m.players[viewer].decoy_reach and m.grid.passable(c):
 				order_extra.decoy = c
 				aim = ""
 			else:
-				log_lines.append("Приманка так далеко не долетит.")
+				_feed("Приманка так далеко не долетит.", "·", COL.muted)
 		elif _reachable().has(c):
 			target = c
+			order_extra.erase("ritual")
+			if m.grid.get_cell(c) != Grid.Cell.HIDE:
+				order_extra.erase("hide")
 		else:
-			log_lines.append("Туда за один ход не дойти: ваша скорость %d кл." % m.speed(m.players[viewer]))
+			_feed("Туда за один ход не дойти: ваш шаг %d кл. (рывок Q — дальше)." % m.speed(m.players[viewer], order_extra.get("sprint", false)), "·", COL.muted)
 		_redraw()
 
 
@@ -838,7 +1123,12 @@ func _cell_info(c: Vector2i) -> String:
 	out.append(CELL_TEXT[m.grid.get_cell(c)])
 	for t in v.tasks:
 		if t.pos == c:
-			out.append("Задача выполнена." if t.done else "Задача: прятун, вставший сюда, получает 2 монеты и 3 очка, но шум выдаёт место искателю. %d задачи — победа прятунов." % v.tasks_to_win)
+			if t.done:
+				out.append("Камень: обряд завершён.")
+			elif t.work > 0:
+				out.append("Камень: идёт обряд (%d/%d) — его видят все." % [t.work, v.task_work])
+			else:
+				out.append("Камень: прятун ведёт здесь обряд %d хода подряд, стоя на месте. Каждый ход обряда виден искателю. %d камня — победа прятунов." % [v.task_work, v.tasks_to_win])
 	if v.shops.has(c):
 		out.append("Ваша лавка: встаньте сюда, чтобы купить снаряжение.")
 	for t in v.tracks:
@@ -849,13 +1139,19 @@ func _cell_info(c: Vector2i) -> String:
 	if v.alarms.has(c):
 		out.append("Тревога! Здесь только что был прятун.")
 	if v.noises.has(c):
-		out.append("Шум: где-то рядом выполнили задачу.")
+		out.append("Шум обряда где-то рядом.")
+	if v.snares.has(c):
+		out.append("Силок прятунов: искатель его не видит.")
+	if v.crows.has(c):
+		out.append("Вороны взлетели: под этой кроной кто-то есть.")
+	for x in v.searched:
+		if x.pos == c:
+			out.append("Обыскано на ходу %d — было пусто." % x.turn)
 	if v.signals.has(c):
 		out.append("Знак души.")
 	if v.decoys.has(c):
 		out.append("Ваша приманка.")
-	var zr: int = v.zone.radius
-	if zr < 20 and maxi(absi(c.x - v.zone.center.x), absi(c.y - v.zone.center.y)) > zr:
+	if v.zone.radius < 20 and not m.in_zone(c):
 		out.append("Вне зоны: прятун, закончивший ход здесь, выдаёт себя.")
 	if not me.caught and _pending().has(viewer) and m.grid.passable(c) and c != me.pos:
 		var r := _reachable()
@@ -897,7 +1193,7 @@ func _cycle_betray(me: Dictionary) -> void:
 
 func _reachable() -> Dictionary:
 	var p: Dictionary = m.players[viewer]
-	return m.grid.reach(p.pos, m.speed(p)) if _pending().has(viewer) else {}
+	return m.grid.reach(p.pos, m.speed(p, order_extra.get("sprint", false))) if _pending().has(viewer) else {}
 
 
 func _confirm() -> void:
@@ -911,12 +1207,12 @@ func _confirm() -> void:
 		return
 	if not _pending().has(viewer):
 		return
-	var o := {move = target, on_found = on_found}
+	var o := {move = target}
 	o.merge(order_extra)
 	var before := m.events.size()
 	var err := m.submit(viewer, o)
 	if err != "":
-		log_lines.append("Нельзя: " + err)
+		_feed("Нельзя: " + err, "·", COL.rust)
 		order_extra = {}
 	else:
 		_collect(before)
@@ -950,6 +1246,9 @@ func _draw_flat_map() -> void:
 				"#": board.draw_rect(r.grow(-1), COL.roof)
 				"~": board.draw_rect(r, COL.water)
 				"r": board.draw_rect(r, Color(COL.risky, 0.8))
+				"h":
+					board.draw_circle(_center(c), C * 0.38, Color("#b08a4a"))
+					board.draw_circle(_center(c) - Vector2(4, 4), C * 0.2, Color("#d2b06a"))
 				"T":
 					board.draw_circle(_center(c), C * 0.45, COL.tree)
 					board.draw_circle(_center(c) - Vector2(5, 5), C * 0.25, COL.tree_hi)
@@ -983,6 +1282,11 @@ func _zone_rect(center: Vector2i, r: int) -> Rect2:
 	return Rect2(a, b - a)
 
 
+func _process(_dt: float) -> void:
+	if m and top and (m.view_for(viewer).band == "рядом" or m.tasks.any(func(t): return t.work > 0 and not t.done)):
+		top.queue_redraw()                       # пульс близости и сияние обряда
+
+
 func _draw_top() -> void:
 	var v := m.view_for(viewer)
 	var me: Dictionary = v.me
@@ -1004,6 +1308,12 @@ func _draw_top() -> void:
 	for tr in v.tracks:
 		_sprite(t, "footprint", tr.pos, 0.0, Color(1, 1, 1, 0.25 + 0.75 * tr.strength), 0.75)
 	for tk in v.tasks:
+		if tk.work > 0 and not tk.done:      # обряд: сияние видно всем сквозь туман, дуга прогресса
+			var pc := _center(tk.pos)
+			var pulse := 0.6 + 0.4 * sin(Time.get_ticks_msec() / 220.0)
+			t.draw_circle(pc, C * 0.62, Color(COL.ochre, 0.18 * pulse))
+			t.draw_arc(pc, C * 0.55, -PI / 2, -PI / 2 + TAU * float(tk.work) / v.task_work, 32, Color(COL.ochre, 0.95), 3.5, true)
+			t.draw_arc(pc, C * 0.55, 0, TAU, 32, Color(COL.ochre, 0.25), 1.5, true)
 		_sprite(t, "task", tk.pos, 0.0, Color(1, 1, 1, 0.35 if tk.done else 1.0), 0.85)
 	for s in v.shops:
 		_sprite(t, "shop_seeker" if me.role == Match.Role.SEEKER else "shop_hider", s, 0.0, Color.WHITE, 0.9)
@@ -1011,6 +1321,18 @@ func _draw_top() -> void:
 		_sprite(t, "trap", p, 0.0, Color.WHITE, 0.8)
 	for p in v.decoys:
 		_sprite(t, "decoy", p, 0.0, Color.WHITE, 0.7)
+	for p in v.snares:                     # силок: петля из бечёвки
+		var sc := _center(p)
+		t.draw_arc(sc, C * 0.2, 0, TAU, 16, Color("#c9a870"), 2.0, true)
+		t.draw_line(sc + Vector2(C * 0.2, 0), sc + Vector2(C * 0.38, -C * 0.18), Color("#c9a870"), 2.0, true)
+	for x in v.searched:                   # пустой обыск: пунктир и номер хода
+		var r := Rect2(Vector2(x.pos) * C + Vector2(5, 5), Vector2(C - 10, C - 10))
+		t.draw_rect(r, Color(COL.paper, 0.35), false, 1.0)
+		t.draw_string(font, r.position + Vector2(3, 12), "ход %d" % x.turn, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(COL.paper, 0.6))
+	for p in v.crows:                      # вороны: чёрные «галочки» над кроной
+		for k in 3:
+			var cp := _center(p) + Vector2(-10 + k * 10, -14 + (k % 2) * 6)
+			t.draw_polyline(PackedVector2Array([cp + Vector2(-5, -2), cp, cp + Vector2(5, -2)]), Color("#141414"), 2.0, true)
 	for o in v.others:
 		_sprite(t, "soul" if o.caught else ("seeker" if o.role == Match.Role.SEEKER else "hider"), o.pos, _ang(o.id), Color(1, 1, 1, 0.8 if o.caught else 1.0))
 	_sprite(t, "soul" if me.caught else ("seeker" if me.role == Match.Role.SEEKER else "hider"), me.pos, _ang(viewer), Color.WHITE)
@@ -1034,8 +1356,15 @@ func _draw_top() -> void:
 				t.draw_rect(Rect2(Vector2(c) * C + Vector2(6, 6), Vector2(C - 12, C - 12)), Color(COL.trap if aim == "trap" else COL.cold, 0.5), false, 1.5)
 	var z: Dictionary = v.zone
 	if z.radius < 20:
-		t.draw_rect(_zone_rect(z.center, z.radius), Color(COL.rust, 0.85), false, 2.5)
+		t.draw_arc(_center(z.center), (z.radius + 0.5) * C, 0, TAU, 96, Color(COL.rust, 0.85), 2.5, true)
 	if z.next < z.radius and v.turn % Match.ROUND_LEN == 0:   # последний ход раунда — куда сожмётся
-		t.draw_rect(_zone_rect(z.center, z.next), Color(COL.rust, 0.5), false, 1.5)
+		t.draw_arc(_center(z.center), (z.next + 0.5) * C, 0, TAU, 96, Color(COL.rust, 0.5), 1.5, true)
+	if not me.caught and v.band != "":          # круг близости: теснее и горячее, когда соперник ближе
+		var bc: Color = BAND_COL[v.band]
+		var pulse := 1.0 if v.band != "рядом" else 0.65 + 0.35 * sin(Time.get_ticks_msec() / 160.0)
+		var br: float = BAND_R[v.band] * C
+		for k in 24:                            # пунктир
+			var a0 := TAU * k / 24.0
+			t.draw_arc(_center(me.pos), br, a0, a0 + TAU / 48.0, 6, Color(bc, 0.75 * pulse), 2.5 if v.band == "рядом" else 1.8, true)
 	if hover.x >= 0:
 		t.draw_rect(Rect2(Vector2(hover) * C + Vector2(1, 1), Vector2(C - 2, C - 2)), Color(1, 0.95, 0.85, 0.35), false, 1.0)

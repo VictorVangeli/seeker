@@ -38,19 +38,33 @@ static func dist(a: Vector2i, b: Vector2i) -> int:
 const DIRS: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 
 
-## BFS в обход стен: {клетка: родитель} для всех клеток не дальше steps шагов.
+## Цена входа в клетку: под кронами и в буреломе — 2 шага (короткий путь лесом медленный, зато без следов).
+func cost(p: Vector2i) -> int:
+	var c := get_cell(p)
+	return 2 if c == Cell.COVER or c == Cell.RISKY else 1
+
+
+## Дейкстра в обход стен: {клетка: родитель} для всех клеток, куда хватит steps шагов.
+## ponytail: линейный поиск минимума — поле 12×12; кучу — если карты станут большими.
 func reach(from: Vector2i, steps: int) -> Dictionary:
 	var parent := {from: from}
-	var frontier: Array[Vector2i] = [from]
-	for _i in steps:
-		var next: Array[Vector2i] = []
-		for c in frontier:
-			for d in DIRS:
-				var n := c + d
-				if passable(n) and not parent.has(n):
-					parent[n] = c
-					next.append(n)
-		frontier = next
+	var dist := {from: 0}
+	var open: Array[Vector2i] = [from]
+	while not open.is_empty():
+		var bi := 0
+		for i in open.size():
+			if dist[open[i]] < dist[open[bi]]:
+				bi = i
+		var c: Vector2i = open.pop_at(bi)
+		for d in DIRS:
+			var n := c + d
+			if not passable(n):
+				continue
+			var nd: int = dist[c] + cost(n)
+			if nd <= steps and nd < dist.get(n, 1 << 30):
+				dist[n] = nd
+				parent[n] = c
+				open.append(n)
 	return parent
 
 

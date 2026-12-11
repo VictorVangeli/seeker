@@ -58,7 +58,7 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 				if Grid.dist(c, o.pos) == 1:
 					return {move = c, attack = true, on_found = "fight"}
 	var danger: bool = not threats.is_empty() and Grid.dist(threats[0], me.pos) <= 3
-	var sprint: bool = danger and me.stamina >= Match.SPRINT + Match.FLEE_COST
+	var sprint: bool = danger and me.stamina >= Match.SPRINT_COST + Match.FLEE_COST
 	var best: Vector2i = me.pos
 	var best_score := -INF
 	for c in m.grid.reach(me.pos, m.speed(me, sprint)):
@@ -109,8 +109,11 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 	var order := {stance = seeker_choice(m, id, rng)}
 	var goal = null
 	var seen: Array = v.others.filter(func(o): return o.role == Match.Role.HIDER and not o.caught)
+	var rituals: Array = v.tasks.filter(func(t): return t.work > 0 and not t.done)
 	if not seen.is_empty():
 		goal = seen[0].pos
+	elif not rituals.is_empty():           # обряд виден сквозь туман — сорвать
+		goal = rituals[0].pos
 	elif not v.alarms.is_empty():
 		goal = v.alarms[0]
 	elif not v.crows.is_empty():
@@ -136,7 +139,7 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 		var open_tasks: Array = v.tasks.filter(func(t): return not t.done)
 		if not open_tasks.is_empty():
 			goal = open_tasks[rng.randi() % open_tasks.size()].pos     # прятунам туда всё равно идти
-	var sprint: bool = goal != null and Grid.dist(goal, me.pos) > m.speed(me) and me.stamina >= Match.SPRINT + 2
+	var sprint: bool = goal != null and Grid.dist(goal, me.pos) > m.speed(me) and me.stamina >= Match.SPRINT_COST + 2
 	var cells: Array = m.grid.reach(me.pos, m.speed(me, sprint)).keys()
 	if cells.is_empty():
 		cells = [me.pos]
