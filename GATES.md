@@ -149,3 +149,12 @@ Scope: чистая логика партии без графики — сетк
   CHECK: godot --headless --path . -s tests/run_tests.gd -- tasks
   EXPECT: /^PASS tasks \d+$/m
   EVIDENCE: automatic-evidence=v1; definition-sha256=a96f0f68edd098e15e68e1c73e7725817acc5cf7d22e9fc23bd9114836667336; exit=0; EXPECT=matched; output-sha256=af329f25c22f188648f0696bf75ad26f6190a9f8b52e96b837e3c4c314ecc0fe; output-bytes=87; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+- [ ] G33: свечи и огонь: свеча в тайнике, пустой тайник, освящение после HOLD ходов, тушение
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- stones
+  EXPECT: /^PASS stones \d+$/m
+- [ ] G34: местность: кроны и бурелом по 2 шага, брод 3, мост
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- terrain
+  EXPECT: /^PASS terrain \d+$/m
+- [ ] G35: по анализу: скрытые камни и лавки, время пути до огня, 3 потушенных — победа, свеча у старта, первая улика, фонарь тускнеет от освящения
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- analysis
+  EXPECT: /^PASS analysis \d+$/m

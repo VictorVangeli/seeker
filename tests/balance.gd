@@ -1,6 +1,6 @@
 extends SceneTree
 ## Баланс: N партий ботов на карте игры, сводка по механикам.
-## godot --headless --path . -s tests/balance.gd -- [N]
+## godot --headless --path . -s tests/balance.gd -- [N] [погода|""] [карта]
 
 const Grid := preload("res://core/grid.gd")
 const Match := preload("res://core/match.gd")
@@ -13,6 +13,9 @@ func _init() -> void:
 	var args := OS.get_cmdline_user_args()
 	var n := int(args[0]) if args.size() > 0 else 500
 	var weather_only: String = args[1] if args.size() > 1 else ""
+	if args.size() > 2:                 # третий аргумент — только карта K из пула
+		Game.build_match(1)
+		Game.MAPS = [Game.MAPS[int(args[2])]]
 	var st := {seeker_wins = 0, task_wins = 0, victim_wins = 0, encounters = 0, caught = 0, stunned = 0, escaped = 0,
 		by_hider = 0, spirit_lost = 0, searches = 0, search_hits = 0, snared = 0, sprints = 0, zero_enc = 0,
 		turns = 0, seen_turns = 0, seeker_turns = 0, band = {"рядом": 0, "близко": 0, "далеко": 0}, tasks = 0, items_bought = 0, fires = 0, fires_ok = 0, doused = 0, forks = 0, douse_wins = 0}
@@ -90,7 +93,7 @@ func _init() -> void:
 	print("исходы встреч: пойман %s · оглушён %s · сбежал %s" % [pc.call(st.caught, st.encounters), pc.call(st.stunned, st.encounters), pc.call(st.escaped, st.encounters)])
 	print("обысков %.2f (находок %.2f) · силков сработало %.2f · рывков %.2f за партию" % [float(st.searches) / n, float(st.search_hits) / n, float(st.snared) / n, float(st.sprints) / n])
 	print("искатель видит прятуна в %s ходов · круг: рядом %s · близко %s · далеко %s" % [pc.call(st.seen_turns, st.seeker_turns), pc.call(st.band["рядом"], st.seeker_turns), pc.call(st.band["близко"], st.seeker_turns), pc.call(st.band["далеко"], st.seeker_turns)])
-	print("огней %.2f за партию · успеть можно к %d%% · потушено %.2f · побед тушением %d%% · развилок %.2f за партию" % [float(st.fires) / n, roundi(100.0 * st.fires_ok / maxi(1, st.fires)), float(st.doused) / n, roundi(100.0 * st.douse_wins / n), float(st.forks) / n])
+	print("огней %.2f за партию · успеть можно к %d%% · потушено %.2f · развилок %.2f за партию" % [float(st.fires) / n, roundi(100.0 * st.fires_ok / maxi(1, st.fires)), float(st.doused) / n, float(st.forks) / n])
 	print("задач за партию %.2f · покупок %.2f · средняя длина %.1f хода" % [float(st.tasks) / n, float(st.items_bought) / n, float(st.turns) / n])
 	print("искатель побеждает по условиям: %s" % ", ".join(by_w.keys().map(func(k): return "%s %s" % [k, pc.call(by_w[k].s, by_w[k].n)])))
 	print("выборы на встречах (искатель/прятун): %s" % JSON.stringify(choices))

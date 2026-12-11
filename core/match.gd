@@ -15,14 +15,15 @@ const LAMP_RADIUS := 3      # круг фонаря в сумерки: внут�
 const SENSE_BASE := 3       # «чутьё» прятуна: на каком расстоянии он видит искателя
 const TRACK_MAX_AGE := 3
 const TRACK_SIGHT := 2
-const MAX_TURNS := 15
+const MAX_TURNS := 40      # предохранитель: партия кончается счётом, а не таймером; на 40-м ходу побеждает больший счёт, ничья — искателю
+const WIN_SCORE := 12      # гонка очков: первый набравший 12 побеждает (бот против бота ~50 % при HOLD 6)
+const PTS := {catch = 4, douse = 4, holy = 3, spirit = 1}   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
 const ROUND_LEN := 3
-const ZONE_RADII := [99, 8, 7, 6, 6]   # радиус зоны-круга в раундах 1..5 (карта 16×16)
+const ZONE_RADII := [99, 8, 7, 6, 5, 4]   # радиус зоны-круга в раундах 1..5 (карта 16×16)
 const RELOCATE := 1
 const TASKS_TO_WIN := 3     # столько камней нужно освятить
 const SEAL := 2            # потушенный камень столько ходов нельзя зажечь
-const DOUSE_WIN := 3       # столько потушенных огней — победа искателя: тушение тоже ведёт к победе
-const HOLD := 4            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
+const HOLD := 6            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
 const RELICS := 9          # свечей-реликвий в тайниках; без свечи обряд не начать
 const BARK := 2            # собака лает, если кто-то закончил фазу в стольких шагах от будки
 const TASK_WORK := 1      # обряд — столько ходов подряд стоять у камня с приказом ritual; каждый ход слышно
@@ -73,6 +74,7 @@ var shops := {}
 var zone_center := Vector2i(6, 6)
 var tasks_done := 0         # сколько камней освящено
 var doused := 0             # сколько огней потушил искатель
+var score := {Role.SEEKER: 0, Role.HIDER: 0}
 var reveal_all := false     # проверки: камни и лавки известны сразу
 var known := {}             # роль -> {клетка: true} — найденные камни и лавки команды
 var explored := {}          # роль -> {клетка: true} — разведанные клетки команды
@@ -166,8 +168,10 @@ func eta(p: Dictionary, to: Vector2i) -> int:
 func set_relics(cells: Array) -> void:
 	var pool := cells.duplicate()
 	relics = []
-	for h in players.values().filter(func(q): return q.role == Role.HIDER):   # у каждого старта — свеча в 2–4 клетках
-		var near: Array = pool.filter(func(c): return Grid.dist(c, h.pos) >= 2 and Grid.dist(c, h.pos) <= 4)
+	for h in players.values().filter(func(q): return q.role == Role.HIDER):   # у каждого старта — свеча в одном из 3 ближайших тайников
+		var near: Array = pool.filter(func(c): return Grid.dist(c, h.pos) >= 2)
+		near.sort_custom(func(a, b): return Grid.dist(a, h.pos) < Grid.dist(b, h.pos))
+		near = near.slice(0, 3)
 		if not near.is_empty():
 			var c: Vector2i = near[rng.randi() % near.size()]
 			relics.append({pos = c})
@@ -200,7 +204,12 @@ func in_zone(c: Vector2i) -> bool:
 
 func lamp_radius(p: Dictionary) -> int:
 	var fog := -1 if weather == "туман" else 0
-	return maxi(1, LAMP_RADIUS + TIME[time_of_day].lamp + fog + p.lamp_bonus + (1 if p.oil_round == current_round() else 0))
+	return maxi(1, LAMP_RADIUS + TIME[time_of_day].lamp + fog + p.lamp_bonus + (1 if p.oil_round == current_round() else 0) - dim())
+
+
+## Обряды гасят фонарь искателя: каждый освящённый камень −1 клетка света, каждый потушенный огонь возвращает 1.
+func dim() -> int:
+	return clampi(tasks_done - doused, 0, 2)
 
 
 func sense_radius(p: Dictionary) -> int:
@@ -459,6 +468,7 @@ func _encounter(s: Dictionary, h: Dictionary, e: Dictionary) -> void:
 	match r.result:
 		"caught":
 			h.caught = true
+			score[Role.SEEKER] += PTS.catch
 			if h.relic > 0:                  # свеча падает на месте поимки — её можно подобрать
 				relics.append({pos = h.pos})
 				h.relic = 0
@@ -471,6 +481,7 @@ func _encounter(s: Dictionary, h: Dictionary, e: Dictionary) -> void:
 				s.spirit_turn = turn       # не больше одной потери духа за ход
 				s.spirit -= 1
 				h.points += 3
+				score[Role.HIDER] += PTS.spirit
 				events.append("%s теряет дух (%d)" % [s.id, s.spirit])
 				if s.spirit <= 0:
 					_finish(Role.HIDER, "искатель стал жертвой")
@@ -681,7 +692,8 @@ func _resolve_seekers() -> void:
 					tasks_done = tasks.filter(func(x): return x.done).size()
 					s.coins += 1
 					doused += 1
-					events.append("%s потушил камень (%d из %d)" % [s.id, doused, DOUSE_WIN])
+					score[Role.SEEKER] += PTS.douse
+					events.append("%s потушил камень" % s.id)
 		# обыск (M5)
 		if o.has("search"):
 			var found := false
@@ -710,6 +722,7 @@ func _end_turn() -> void:
 		if t.done and turn - t.lit + 1 >= HOLD:
 			t.done = false
 			t.holy = true
+			score[Role.HIDER] += PTS.holy
 			events.append("камень освящён")
 	tasks_done = tasks.filter(func(x): return x.holy).size()
 	scout()
@@ -723,12 +736,13 @@ func _end_turn() -> void:
 		s.coins += 1
 	if _active(Role.HIDER).is_empty():
 		_finish(Role.SEEKER, "пойманы все прятуны")
-	elif doused >= DOUSE_WIN:
-		_finish(Role.SEEKER, "потушено %d огня" % doused)
-	elif tasks_done >= TASKS_TO_WIN:
-		_finish(Role.HIDER, "освящено %d камня" % tasks_done)
+	elif score[Role.SEEKER] >= WIN_SCORE:
+		_finish(Role.SEEKER, "искатель набрал %d очков" % score[Role.SEEKER])
+	elif score[Role.HIDER] >= WIN_SCORE:
+		_finish(Role.HIDER, "прятуны набрали %d очков" % score[Role.HIDER])
 	elif turn >= MAX_TURNS:
-		_finish(Role.SEEKER, "прятуны не освятили %d камня" % TASKS_TO_WIN)
+		var sw: bool = score[Role.SEEKER] >= score[Role.HIDER]     # ничья — искателю: прятуны должны действовать
+		_finish(Role.SEEKER if sw else Role.HIDER, "%d-й ход, счёт %d : %d" % [MAX_TURNS, score[Role.SEEKER], score[Role.HIDER]])
 	else:
 		var was := current_round()
 		turn += 1
@@ -906,7 +920,7 @@ func view_for(id: String) -> Dictionary:
 		# обряд виден всем сквозь туман войны: камень и прогресс, но не кто его ведёт
 		voices = voices_for(id), tasks = tasks.filter(func(t): return t.done or t.holy or t.work > 0 or is_known(me.role, t.pos)).map(func(t): return {pos = t.pos, done = t.done, work = t.work, mine = t.by == id, holy = t.holy, sealed = maxi(0, t.sealed - turn + 1), burn = (HOLD - (turn - t.lit)) if t.done else 0,
 			eta = eta(me, t.pos) if t.done and me.role == Role.SEEKER and not me.caught else 0}),
-		tasks_total = tasks.size(), doused = doused, douse_to_win = DOUSE_WIN,
+		tasks_total = tasks.size(), doused = doused, score_s = score[Role.SEEKER], score_h = score[Role.HIDER], win_score = WIN_SCORE,
 		dug = dug.map(func(x): return x.pos) if me.role == Role.HIDER else [],
 		barks = barks.filter(func(b): return b.turn >= turn - 1 and b.role != me.role).map(func(b): return b.pos),
 		flash = flash == turn, kennels = kennels.duplicate(),

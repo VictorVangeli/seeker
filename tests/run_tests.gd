@@ -104,7 +104,7 @@ func t_phases() -> void:
 	for i in Match.MAX_TURNS:
 		e.submit("H", {})
 		e.submit("S", {})
-	ok(e.phase == Match.Phase.OVER and e.winner == Match.Role.SEEKER, "прятуны не выполнили задачи — победа искателя (M1)")
+	ok(e.phase == Match.Phase.OVER and e.winner == Match.Role.SEEKER and e.turn == Match.MAX_TURNS, "%d ходов без очков — ничья уходит искателю" % Match.MAX_TURNS)
 
 
 func t_info() -> void:
@@ -652,7 +652,7 @@ func t_proximity() -> void:
 func t_review() -> void:
 	var m := new_match()
 	m.turn = 13
-	ok(Match.ZONE_RADII == [99, 8, 7, 6, 6] and m.zone_radius() == 6, "зона 8 → 7 → 6 → 6 на карте 16×16")
+	ok(Match.ZONE_RADII == [99, 8, 7, 6, 5, 4] and m.zone_radius() == 5, "зона 8 → 7 → 6 → 5 → 4: без таймера встречи неизбежны")
 	# одна потеря духа за ход
 	var d := new_match(8)
 	d.add_player("H2", Match.Role.HIDER, Vector2i(5, 7))
@@ -723,8 +723,7 @@ func t_stones() -> void:
 	var w := new_match()
 	var cells := [Vector2i(10, 9), Vector2i(9, 10), Vector2i(11, 9), Vector2i(11, 8)]
 	w.set_tasks(cells)
-	for i in Match.TASKS_TO_WIN - 1:
-		w.tasks[i].holy = true
+	w.score[Match.Role.HIDER] = Match.WIN_SCORE - Match.PTS.holy
 	w.players.H.pos = Vector2i(11, 8)
 	w.players.S.pos = Vector2i(0, 0)
 	for i in Match.TASK_WORK:
@@ -734,7 +733,7 @@ func t_stones() -> void:
 	for i in Match.HOLD:
 		if w.phase != Match.Phase.OVER:
 			pass_turn(w)
-	ok(w.phase == Match.Phase.OVER and w.winner == Match.Role.HIDER, "%d камня освящены — победа прятунов" % Match.TASKS_TO_WIN)
+	ok(w.phase == Match.Phase.OVER and w.winner == Match.Role.HIDER, "освящённый камень добирает очки до победы прятунов")
 	# без свечи обряд не начать; свечу находят в тайнике
 	var r := new_match()
 	r.players.H.relic = 0
@@ -774,14 +773,21 @@ func t_analysis() -> void:
 	# победа тушением
 	var d := new_match()
 	d.set_tasks([Vector2i(10, 9), Vector2i(9, 10), Vector2i(11, 9)])
-	d.doused = Match.DOUSE_WIN - 1
+	d.score[Match.Role.SEEKER] = Match.WIN_SCORE - Match.PTS.douse
 	d.tasks[0].done = true
 	d.tasks[0].lit = 1
 	d.players.S.pos = Vector2i(10, 8)
 	d.players.H.pos = Vector2i(11, 11)
 	d.submit("H", {})
 	d.submit("S", {move = Vector2i(10, 9), douse = true})
-	ok(d.phase == Match.Phase.OVER and d.winner == Match.Role.SEEKER and d.win_reason.contains("потушено"), "потушил %d огня — победа искателя" % Match.DOUSE_WIN)
+	ok(d.phase == Match.Phase.OVER and d.winner == Match.Role.SEEKER and d.score[Match.Role.SEEKER] == Match.WIN_SCORE, "потушенный огонь добирает очки до победы искателя")
+	# освящённый камень приглушает фонарь, потушенный огонь возвращает свет
+	var l := new_match()
+	var r0: int = l.lamp_radius(l.players.S)
+	l.tasks_done = 1
+	ok(l.lamp_radius(l.players.S) == r0 - 1, "освящённый камень гасит фонарь на клетку")
+	l.doused = 1
+	ok(l.lamp_radius(l.players.S) == r0, "потушенный огонь возвращает свет")
 	# свеча у старта каждого прятуна
 	var r := Match.new(field(), 4, "dusk", "team", "ясно")
 	r.add_player("S", Match.Role.SEEKER, Vector2i(0, 0))
@@ -792,7 +798,7 @@ func t_analysis() -> void:
 		for x in 12:
 			spots.append(Vector2i(x, y))
 	r.set_relics(spots)
-	ok(["H", "H2"].all(func(id): return r.relics.any(func(x): return Grid.dist(x.pos, r.players[id].pos) <= 4)), "у каждого старта прятуна свеча в 2–4 клетках")
+	ok(["H", "H2"].all(func(id): return r.relics.any(func(x): return Grid.dist(x.pos, r.players[id].pos) <= 4)), "у каждого старта прятуна свеча в ближайших тайниках")
 	ok(r.voices_for("H").any(func(x): return x.skill == "Чутьё"), "чутьё ведёт к свече с первого хода")
 	ok(r.voices_for("S").any(func(x): return x.skill == "Чутьё охотника"), "у искателя первая улика в начале партии")
 

@@ -406,6 +406,43 @@ const GAME_MAP=[   // 16×16, то же в game/game.gd MAP: ':' тропа, '~'
  'TT..h.~~..T.:...',
  'TT....ff..T.:.TT',
  '......~~....:.TT'];
+// Генератор раскладок 16×16 для пула карт (?bake=maps): река сверху вниз с мостом на большой тропе и двумя бродами,
+// избы с будками, ельники 2×2, бурелом, стога. Все проходимые клетки связны. Раскладка 0 — GAME_MAP.
+function genLayout(n){
+  let a=n*2654435761>>>0;const R=()=>{a=a+0x6D2B79F5>>>0;let t=a;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296;};
+  const ri=(lo,hi)=>lo+Math.floor(R()*(hi-lo+1)),S=16;
+  for(;;){
+    const g=[...Array(S)].map(()=>Array(S).fill('.')),at=(i,j)=>i>=0&&j>=0&&i<S&&j<S?g[j][i]:'X',free=(i,j)=>at(i,j)==='.';
+    let x=ri(5,9);const rc=[];                                    // река: 2 клетки, иногда сдвигается на 1
+    for(let y=0;y<S;y++){if(y>0&&R()<.3)x=Math.max(3,Math.min(11,x+(R()<.5?-1:1)));rc.push(x);g[y][x]=g[y][x+1]='~';}
+    const py=ri(4,11);for(let i=0;i<S;i++)g[py][i]=g[py][i]==='~'?'b':':';   // большая тропа с мостом
+    const fy=[];for(let k=0;k<40&&fy.length<2;k++){const y=ri(1,S-2);if(Math.abs(y-py)>=3&&fy.every(z=>Math.abs(z-y)>=4)){fy.push(y);g[y][rc[y]]=g[y][rc[y]+1]='f';}}
+    for(const side of[-1,1]){if(R()<.25)continue;                  // ветки тропы к краю по обе стороны реки
+      const cx=side<0?ri(1,Math.max(1,Math.min(...rc)-3)):ri(Math.min(S-2,Math.max(...rc)+4),S-2),up=R()<.5;
+      for(let y=py;up?y>=0:y<S;y+=up?-1:1)if(g[y][cx]==='.')g[y][cx]=':';}
+    const houses=[];for(let k=0;k<200&&houses.length<ri(2,3);k++){const w=ri(3,4),h=ri(2,3),i0=ri(0,S-w),j0=ri(0,S-h-1);let ok=true;
+      for(let j=j0-1;j<=j0+h;j++)for(let i=i0-1;i<=i0+w;i++)if(at(i,j)!=='X'&&!free(i,j))ok=false;
+      if(ok){for(let j=j0;j<j0+h;j++)for(let i=i0;i<i0+w;i++)g[j][i]='#';houses.push([i0,j0,w,h]);}}
+    for(const[i0,j0,w,h]of houses.slice(0,2)){const c=[[i0+w,j0],[i0-1,j0],[i0+w,j0+h-1],[i0-1,j0+h-1]].filter(([i,j])=>free(i,j));if(c.length){const[i,j]=c[ri(0,c.length-1)];g[j][i]='d';}}
+    let trees=0;for(let k=0;k<300&&trees<ri(6,8);k++){const i=ri(0,S-2),j=ri(0,S-2);if(free(i,j)&&free(i+1,j)&&free(i,j+1)&&free(i+1,j+1)){g[j][i]=g[j][i+1]=g[j+1][i]=g[j+1][i+1]='T';trees++;}}
+    for(let k=0;k<3;k++){const i=ri(0,S-1),j=ri(0,S-1);if(free(i,j))g[j][i]='T';}
+    for(let k=0;k<50;k++){const i=ri(1,S-4),j=ri(1,S-4);if([0,1,2].every(u=>[0,1].every(v=>free(i+u,j+v)))){  // бурелом: 3×2 и наросты
+      for(const u of[0,1,2])for(const v of[0,1])g[j+v][i+u]='r';for(let e=0;e<3;e++){const u=ri(-1,3),v=ri(-1,2);if(free(i+u,j+v))g[j+v][i+u]='r';}break;}}
+    let hay=0;for(let k=0;k<300&&hay<ri(5,6);k++){const i=ri(0,S-1),j=ri(0,S-1);if(free(i,j)&&[[1,0],[-1,0],[0,1],[0,-1]].every(([u,v])=>at(i+u,j+v)!=='h')){g[j][i]='h';hay++;}}
+    const pass=(i,j)=>!'#~dX'.includes(at(i,j));let start=null,total=0;   // связность
+    for(let j=0;j<S;j++)for(let i=0;i<S;i++)if(pass(i,j)){total++;start=start||[i,j];}
+    const seen=new Set([start+'']),st=[start];while(st.length){const[i,j]=st.pop();for(const[u,v]of[[1,0],[-1,0],[0,1],[0,-1]]){const k=[i+u,j+v]+'';if(pass(i+u,j+v)&&!seen.has(k)){seen.add(k);st.push([i+u,j+v]);}}}
+    const corner=[[0,0],[S-1,0],[0,S-1],[S-1,S-1]].every(([ci,cj])=>g.some((row,j)=>row.some((c,i)=>'hTr'.includes(c)&&Math.abs(i-ci)+Math.abs(j-cj)<=5)));  // у каждого угла (старт прятуна) — тайник
+    if(seen.size===total&&houses.length>=2&&corner)return g.map(r=>r.join(''));}}
+// pick — номера генератора по слотам пула (отбор по балансу: tests/pick_maps.gd); без pick — слоты 0..to подряд
+function bakeMaps(hash,from,to,pick){
+  const json={},ids=pick?pick.split(',').map(Number):[...Array(to+1).keys()],layouts=ids.map(n=>n?genLayout(n):GAME_MAP);
+  json['maps/candidates']='data:application/json;base64,'+btoa(JSON.stringify(layouts));
+  if(q.get('only')==='layouts'){const pre=document.createElement('pre');pre.id='bake';pre.textContent=JSON.stringify(json);document.body.appendChild(pre);return;}
+  delete json['maps/candidates'];
+  for(let n=from;n<=Math.min(to,layouts.length-1);n++)for(const t of['dusk','day'])json[`maps/map_${n}_${t}`]=bakeMap(hash,t,undefined,layouts[n]).toDataURL('image/webp',.82);
+  json['maps/layouts']='data:application/json;base64,'+btoa(unescape(encodeURIComponent(JSON.stringify(layouts))));
+  const pre=document.createElement('pre');pre.id='bake';pre.textContent=JSON.stringify(json);document.body.appendChild(pre);document.body.dataset.done='bake';}
 let PATHSEGS=null;
 function segAngle(x,y){let best=0,bd=1e9;for(const[[a,b],[c,d]]of PATHSEGS){const dx=c-a,dy=d-b,t=Math.max(0,Math.min(1,((x-a)*dx+(y-b)*dy)/(dx*dx+dy*dy))),dd=Math.hypot(a+dx*t-x,b+dy*t-y);if(dd<bd){bd=dd;best=Math.atan2(dy,dx);}}return best;}
 function cellsOf(map,ch){const out=[];map.forEach((row,j)=>[...row].forEach((c,i)=>{if(c===ch)out.push([i,j]);}));return out;}
@@ -492,13 +529,13 @@ function grain(out,canvas,hash,a=.09){const gw=canvas.width,gh=canvas.height,gr=
   const gc=gr.getContext('2d'),im=gc.createImageData(gw,gh),hh=fnv1a(hash+'grain');
   for(let y=0;y<gh;y++)for(let x=0;x<gw;x++){const q=(y*gw+x)*4,nn=ih(x,y,hh)*.5+vnoise(x/3,y/1.2,hh)*.5;im.data[q]=im.data[q+1]=im.data[q+2]=nn*255;im.data[q+3]=255;}
   gc.putImageData(im,0,0);out.save();out.setTransform(1,0,0,1,0,0);out.globalAlpha=a;out.globalCompositeOperation='overlay';out.drawImage(gr,0,0);out.restore();}
-function bakeMap(hash,time,px=GAME_MAP[0].length*96){
-  const keep=[W0,H0];W0=GAME_MAP[0].length*CELL;H0=GAME_MAP.length*CELL;
+function bakeMap(hash,time,px=GAME_MAP[0].length*96,map=GAME_MAP){
+  const keep=[W0,H0];W0=map[0].length*CELL;H0=map.length*CELL;
   const F=features(hash),pal=palette(time),prep=()=>{const c=document.createElement('canvas');c.width=W0;c.height=H0;return c.getContext('2d',{willReadFrequently:true});};
   C=prep();I=prep();T=T||document.createElement('canvas').getContext('2d');
   const canvas=document.createElement('canvas'),k=px/W0;canvas.width=canvas.height=px;
   const out=canvas.getContext('2d');out.setTransform(k,0,0,k,0,0);out.lineCap='round';out.lineJoin='round';
-  const{windows}=sceneGrid(F,hash,pal,GAME_MAP,time);paintLayers(out,hash,dirFn(F));
+  const{windows}=sceneGrid(F,hash,pal,map,time);paintLayers(out,hash,dirFn(F));
   const L=rgb(pal.light);windows.forEach(([wx,wy])=>glow(out,wx,wy,46,`rgba(${L},.3)`,1));  // свет окна на земле — статичный
   grain(out,canvas,hash);PATHSEGS=null;[W0,H0]=keep;return canvas;}
 // спрайты 192×192, прозрачные, «лицом вверх»; дизайн 56×56 (фигура ~36 — как на карте), свет с северо-запада
@@ -579,5 +616,5 @@ const WIDTH=Math.max(200,+(q.get('width')||W0*2));
 const HASH_Q=q.get('hash');let HASH=HASH_Q; // HASH_Q — до случайного выбора: запекание должно брать BAKE_HASH, а не случайный
 if(!HASH){HASH='0x'+[...crypto.getRandomValues(new Uint8Array(32))].map(b=>b.toString(16).padStart(2,'0')).join('');q.set('hash',HASH);try{history.replaceState(null,'','?'+q);}catch(e){}} // data:/file: снимок не даёт менять URL
 window.render=render;window.closeup=closeup;
-if(q.get('bake'))bakeAll(HASH_Q||BAKE_HASH);else{render(HASH);if(ZOOM_Q)closeup(ZOOM_Q);}
+if(q.get('bake')==='maps')bakeMaps(HASH_Q||BAKE_HASH,+(q.get('from')||0),+(q.get('to')||29),q.get('pick'));else if(q.get('bake'))bakeAll(HASH_Q||BAKE_HASH);else{render(HASH);if(ZOOM_Q)closeup(ZOOM_Q);}
 </script></body></html>

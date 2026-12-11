@@ -13,7 +13,9 @@ const Bots := preload("res://game/bots.gd")
 const C := 54            # клетка, px
 const UNIT := C / 40.0   # px на единицу концепта (там клетка 40)
 const MAPW := 16 * C
-const MAP := [   # 16×16, то же в concept/genart/topdown.html GAME_MAP. Районы: деревня (СЗ), ельник (СВ), река с двумя бродами и мостом, бурелом (ЮЗ), хутор (ЮВ)
+static var MAPS: Array = []        # пул раскладок assets/maps/layouts.json (genart genLayout); фон — assets/maps/map_N_<время>.webp
+static var map_no := -1
+static var MAP: Array = [   # раскладка партии; по умолчанию — карта 0, то же в concept/genart/topdown.html GAME_MAP. Районы: деревня (СЗ), ельник (СВ), река с двумя бродами и мостом, бурелом (ЮЗ), хутор (ЮВ)
 	"..TT...:..~~.TTT",
 	".####..:..~~.TTT",
 	".####d.:..~~..TT",
@@ -32,11 +34,7 @@ const MAP := [   # 16×16, то же в concept/genart/topdown.html GAME_MAP. Р
 	"......~~....:.TT",
 ]
 const N := 16
-const TASKS := [Vector2i(0, 4), Vector2i(6, 1), Vector2i(12, 2), Vector2i(15, 6), Vector2i(13, 13), Vector2i(9, 15), Vector2i(0, 11), Vector2i(4, 9)]   # камни по районам
 const CELL_OF := {"#": Grid.Cell.WALL, "~": Grid.Cell.WALL, "d": Grid.Cell.WALL, "T": Grid.Cell.COVER, "r": Grid.Cell.RISKY, "h": Grid.Cell.HIDE, "f": Grid.Cell.FORD}
-const KENNELS := [Vector2i(5, 2), Vector2i(12, 9)]
-const SHOPS := {Vector2i(2, 13): Match.Role.HIDER, Vector2i(12, 10): Match.Role.SEEKER}
-const SPAWN := {"S": Vector2i(10, 7), "H1": Vector2i(0, 0), "H2": Vector2i(15, 0), "H3": Vector2i(0, 15)}
 const IDS := ["S", "H1", "H2", "H3"]
 
 # Палитра концепта (OCHRE, сумерки) и цвета ролей из DESIGN.md
@@ -208,15 +206,6 @@ func _build_layers() -> void:
 	paint.visible = not tex.has("map")          # запечённый фон уже написан маслом
 	_backbuffer()
 	lamp = _shader_rect("res://game/lamp.gdshader")
-	# как в концепте: свет ложится на траву, тропу и воду; избы и кроны деревьев рисуются поверх своими мазками
-	var mask := Image.create(N * 10, N * 10, false, Image.FORMAT_L8)  # 4 единицы концепта на пиксель
-	var crowns := tree_crowns()
-	for py in N * 10:
-		for px in N * 10:
-			var u := Vector2(px * 4 + 2, py * 4 + 2)
-			var free: bool = not MAP[py / 10][px / 10] in ["#", "h"] and not crowns.any(func(t): return u.distance_to(t[0]) < t[1])
-			mask.set_pixel(px, py, Color.WHITE if free else Color.BLACK)
-	lamp.material.set_shader_parameter("mask", ImageTexture.create_from_image(mask))
 	_backbuffer()
 	light = _shader_rect("res://game/light.gdshader")
 	top = Node2D.new()
@@ -254,44 +243,66 @@ func _ambient() -> void:
 		ramp.set_color(ramp.get_point_count() - 1, Color(1, 1, 1, 0))
 		lv.color_ramp = ramp
 		top.add_child(lv)
-	if tex.has("smoke"):
-		var seen := {}
-		for y in N:
-			for x in N:
-				if MAP[y][x] != "#" or seen.has(Vector2i(x, y)):
-					continue
-				var x1 := x
-				while x1 + 1 < N and MAP[y][x1 + 1] == "#":
-					x1 += 1
-				var y1 := y
-				while y1 + 1 < N and MAP[y1 + 1][x] == "#":
-					y1 += 1
-				for yy in range(y, y1 + 1):
-					for xx in range(x, x1 + 1):
-						seen[Vector2i(xx, yy)] = true
-				var sm := CPUParticles2D.new()   # труба — как в genart: X + 0.7·W + 6, Y + 15 (единицы концепта)
-				sm.position = Vector2(x * 40 + (x1 - x + 1) * 40 * 0.7 + 6, y * 40 + 15) * UNIT
-				sm.texture = tex.smoke
-				sm.amount = 7
-				sm.lifetime = 4.5
-				sm.preprocess = 4.5
-				sm.gravity = Vector2.ZERO
-				sm.direction = Vector2(0, -1)
-				sm.spread = 12.0
-				sm.initial_velocity_min = 8.0
-				sm.initial_velocity_max = 14.0
-				sm.scale_amount_min = 0.08 * UNIT
-				sm.scale_amount_max = 0.12 * UNIT
-				var grow := Curve.new()
-				grow.add_point(Vector2(0, 0.5))
-				grow.add_point(Vector2(1, 1.6))
-				sm.scale_amount_curve = grow
-				var fade := Gradient.new()
-				fade.set_color(0, Color(1, 1, 1, 0.55))
-				fade.set_color(1, Color(1, 1, 1, 0))
-				sm.color_ramp = fade
-				sm.add_to_group("smoke")
-				top.add_child(sm)
+
+
+## Раскладка партии: фон из пула, маска света (свет ложится на траву, тропу и воду; избы и кроны — поверх своими мазками), дым из труб.
+func _apply_map() -> void:
+	var t := "dusk" if time_of_day == "night" else "day"
+	var path := ProjectSettings.globalize_path("res://assets/maps/map_%d_%s.webp" % [map_no, t])
+	var img := Image.load_from_file(path) if map_no >= 0 and FileAccess.file_exists(path) else null
+	if img:
+		tex.map = ImageTexture.create_from_image(img)
+	elif tex.has("map_" + t):
+		tex.map = tex["map_" + t]
+	var mask := Image.create(N * 10, N * 10, false, Image.FORMAT_L8)  # 4 единицы концепта на пиксель
+	var crowns := tree_crowns()
+	for py in N * 10:
+		for px in N * 10:
+			var u := Vector2(px * 4 + 2, py * 4 + 2)
+			var free: bool = not MAP[py / 10][px / 10] in ["#", "h"] and not crowns.any(func(c): return u.distance_to(c[0]) < c[1])
+			mask.set_pixel(px, py, Color.WHITE if free else Color.BLACK)
+	lamp.material.set_shader_parameter("mask", ImageTexture.create_from_image(mask))
+	for n in get_tree().get_nodes_in_group("smoke"):
+		n.free()
+	if not tex.has("smoke"):
+		return
+	var seen := {}
+	for y in N:
+		for x in N:
+			if MAP[y][x] != "#" or seen.has(Vector2i(x, y)):
+				continue
+			var x1 := x
+			while x1 + 1 < N and MAP[y][x1 + 1] == "#":
+				x1 += 1
+			var y1 := y
+			while y1 + 1 < N and MAP[y1 + 1][x] == "#":
+				y1 += 1
+			for yy in range(y, y1 + 1):
+				for xx in range(x, x1 + 1):
+					seen[Vector2i(xx, yy)] = true
+			var sm := CPUParticles2D.new()   # труба — как в genart: X + 0.7·W + 6, Y + 15 (единицы концепта)
+			sm.position = Vector2(x * 40 + (x1 - x + 1) * 40 * 0.7 + 6, y * 40 + 15) * UNIT
+			sm.texture = tex.smoke
+			sm.amount = 7
+			sm.lifetime = 4.5
+			sm.preprocess = 4.5
+			sm.gravity = Vector2.ZERO
+			sm.direction = Vector2(0, -1)
+			sm.spread = 12.0
+			sm.initial_velocity_min = 8.0
+			sm.initial_velocity_max = 14.0
+			sm.scale_amount_min = 0.08 * UNIT
+			sm.scale_amount_max = 0.12 * UNIT
+			var grow := Curve.new()
+			grow.add_point(Vector2(0, 0.5))
+			grow.add_point(Vector2(1, 1.6))
+			sm.scale_amount_curve = grow
+			var fade := Gradient.new()
+			fade.set_color(0, Color(1, 1, 1, 0.55))
+			fade.set_color(1, Color(1, 1, 1, 0))
+			sm.color_ramp = fade
+			sm.add_to_group("smoke")
+			top.add_child(sm)
 
 
 func _backbuffer() -> void:
@@ -707,6 +718,11 @@ static func pick_human(r: RandomNumberGenerator, forced := "") -> String:
 
 ## Партия на карте игры — одна сборка для игры, баланса и проверок.
 static func build_match(seed_value: int, time := "dusk", mode := "team", weather := "", flags := {}) -> Match:
+	if MAPS.is_empty() and FileAccess.file_exists("res://assets/maps/layouts.json"):
+		MAPS = JSON.parse_string(FileAccess.get_file_as_string("res://assets/maps/layouts.json"))
+	if not MAPS.is_empty():
+		map_no = absi(seed_value) % MAPS.size()
+		MAP = MAPS[map_no]
 	var g := Grid.new(N, N)
 	for y in N:
 		for x in N:
@@ -721,27 +737,81 @@ static func build_match(seed_value: int, time := "dusk", mode := "team", weather
 		var tmp = hider_kits[i]
 		hider_kits[i] = hider_kits[j]
 		hider_kits[j] = tmp
-	mm.add_player("S", Match.Role.SEEKER, SPAWN.S, {role = seeker_kits[r.randi() % seeker_kits.size()], strength = 12, agility = 11, endurance = 12})
+	var spawn := _spawns(r)
+	mm.add_player("S", Match.Role.SEEKER, spawn.S, {role = seeker_kits[r.randi() % seeker_kits.size()], strength = 12, agility = 11, endurance = 12})
 	for i in 3:
 		var id: String = IDS[i + 1]
-		mm.add_player(id, Match.Role.HIDER, SPAWN[id], {role = hider_kits[i], agility = 12 + r.randi() % 3})
-	mm.set_tasks(TASKS)
-	mm.set_kennels(KENNELS)
+		mm.add_player(id, Match.Role.HIDER, spawn[id], {role = hider_kits[i], agility = 12 + r.randi() % 3})
+	var stones := _stones(r, spawn.values())
+	mm.set_tasks(stones)
+	mm.set_kennels(_cells(["d"]))
 	var spots: Array = []                       # тайники — в стогах, буреломе и под кронами
 	for y in N:
 		for x in N:
 			if MAP[y][x] in ["h", "r", "T"]:
 				spots.append(Vector2i(x, y))
 	mm.set_relics(spots)
-	for c in SHOPS:
-		mm.set_shop(c, SHOPS[c])
+	var open: Array = _cells([".", ":"]).filter(func(c): return not stones.has(c) and not spawn.values().has(c))
+	var near: Array = open.filter(func(c): return Grid.dist(c, spawn.S) >= 3 and Grid.dist(c, spawn.S) <= 5)
+	var far: Array = open.filter(func(c): return Grid.dist(c, spawn.S) >= 7)
+	mm.set_shop(near[r.randi() % near.size()], Match.Role.SEEKER)
+	mm.set_shop(far[r.randi() % far.size()], Match.Role.HIDER)
 	mm.set_flags(flags)
 	mm.scout()
 	return mm
 
 
+## Клетки раскладки с данными символами.
+static func _cells(chars: Array) -> Array:
+	var out: Array = []
+	for y in N:
+		for x in N:
+			if MAP[y][x] in chars:
+				out.append(Vector2i(x, y))
+	return out
+
+
+static func _nearest(cells: Array, to: Vector2) -> Vector2i:
+	var best: Vector2i = cells[0]
+	for c in cells:
+		if Vector2(c).distance_to(to) < Vector2(best).distance_to(to):
+			best = c
+	return best
+
+
+## Старты: искатель у середины, прятуны — в трёх случайных углах.
+static func _spawns(r: RandomNumberGenerator) -> Dictionary:
+	var open := _cells([".", ":"])
+	var mid: Array = open.filter(func(c): return Grid.dist(c, Vector2i(8, 7)) <= 2)
+	var out := {S = mid[r.randi() % mid.size()] if not mid.is_empty() else _nearest(open, Vector2(8, 7))}
+	var corners: Array = [Vector2(0, 0), Vector2(N - 1, 0), Vector2(0, N - 1), Vector2(N - 1, N - 1)]
+	corners.remove_at(r.randi() % 4)
+	for i in 3:
+		out[IDS[i + 1]] = _nearest(open, corners[i])
+	return out
+
+
+## Камни: не ближе 6 клеток к искателю (иначе он сторожит их со старта), по одному в 3–6 клетках от каждого старта прятуна,
+## остальные — случайно, не ближе 4 клеток друг к другу.
+## Разные раскладки и расстановка дают разные развилки: к какому огню искатель успеет (счётчик в tests/balance.gd).
+static func _stones(r: RandomNumberGenerator, starts: Array) -> Array:
+	var pool: Array = _cells([".", ":"]).filter(func(c): return Grid.dist(c, starts[0]) >= 6 and starts.all(func(s): return Grid.dist(c, s) >= 3))
+	var out: Array = []
+	var fits := func(c: Vector2i) -> bool: return out.all(func(o): return Grid.dist(c, o) >= 4)
+	for s in starts.slice(1):
+		var near: Array = pool.filter(func(c): return Grid.dist(c, s) <= 6 and fits.call(c))
+		if not near.is_empty():
+			out.append(near[r.randi() % near.size()])
+	var rest: Array = pool.filter(func(c): return fits.call(c))
+	while out.size() < 8 and not rest.is_empty():
+		out.append(rest[r.randi() % rest.size()])
+		rest = rest.filter(func(c): return fits.call(c))
+	return out
+
+
 func new_match(seed_value: int, forced := "") -> void:
 	m = build_match(seed_value, time_of_day, game_mode, "", off_flags)
+	_apply_map()
 	rng.seed = seed_value
 	rng.randi()
 	var me := pick_human(rng, forced)
@@ -809,8 +879,8 @@ func _advance() -> void:
 	if m.phase == Match.Phase.OVER and human.has(viewer):
 		var who := "Победили искатели" if m.winner == Match.Role.SEEKER else "Победили прятуны"
 		var mine: bool = m.winner == m.players[viewer].role and (m.winner_id == "" or m.winner_id == viewer)
-		modal_queue.append("[font_size=22]%s[/font_size]\n[color=#9a9078]%s.[/color]\n\n%s\n\nКамни: %d из %d нужных. Ходов сыграно: %d.\n\nНажмите «Новая партия» (R)." % [who + (" — лучший %s" % m.winner_id if m.winner_id != "" else ""), m.win_reason.capitalize() if false else m.win_reason,
-			"[color=#d9a64a]Вы выиграли.[/color]" if mine else "[color=#b2553f]Вы проиграли.[/color]", m.tasks_done, Match.TASKS_TO_WIN, m.turn])
+		modal_queue.append("[font_size=22]%s[/font_size]\n[color=#9a9078]%s.[/color]\n\n%s\n\nСчёт %d : %d. Ходов сыграно: %d.\n\nНажмите «Новая партия» (R)." % [who + (" — лучший %s" % m.winner_id if m.winner_id != "" else ""), m.win_reason.capitalize() if false else m.win_reason,
+			"[color=#d9a64a]Вы выиграли.[/color]" if mine else "[color=#b2553f]Вы проиграли.[/color]", m.score[Match.Role.SEEKER], m.score[Match.Role.HIDER], m.turn])
 		_feed("Конец партии: %s — %s." % [who.to_lower(), m.win_reason], "★", COL.ochre)
 		_next_modal()
 	_redraw()
@@ -875,7 +945,7 @@ func _humanize(e: String) -> Dictionary:
 	if e.contains("потушил камень"):
 		return {text = ("Вы потушили камень." if mine else "Искатель потушил камень — %d хода его нельзя зажечь." % Match.SEAL), icon = "✕", col = COL.cold if seeker else COL.rust}
 	if e == "камень освящён":
-		return {text = "Камень освящён — его уже не потушить.", icon = "✦", col = COL.rust if seeker else COL.ochre}
+		return {text = "Камень освящён — его уже не потушить. %s" % ("Ваш фонарь тускнеет." if seeker else "Фонарь искателя тускнеет."), icon = "✦", col = COL.rust if seeker else COL.ochre}
 	if e.contains("нашёл свечу"):
 		return {} if seeker else {text = "Вы нашли свечу — теперь к камню!" if mine else e.get_slice(" ", 0) + " нашёл свечу.", icon = "🕯", col = COL.ochre}
 	if e.contains("искал тайник"):
@@ -1014,14 +1084,14 @@ func _rules_text() -> String:
 	var t := ""
 	if me.role == Match.Role.SEEKER:
 		t = "[font_size=22]Вы — искатель «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [kit.name, kit.text]
-		t += "[b]Цель:[/b] не дать прятунам освятить %d камня до конца %d-го хода — поймайте всех или дождитесь конца. Зажжённый камень горит %d хода, и его огонь виден сквозь туман: успейте дойти и потушить (E). Потушенный %d хода не зажечь. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы стали жертвой.\n\n" % [Match.TASKS_TO_WIN, Match.MAX_TURNS, Match.HOLD, Match.SEAL, Match.SPIRIT]
+		t += "[b]Цель:[/b] первым набрать %d очков. Вам: поймали прятуна — +%d, потушили огонь — +%d. Прятунам: освятили камень — +%d, отняли у вас дух — +%d. Таймера нет: зона сужается, встречи неизбежны. Поймали всех — победа сразу. Зажжённый камень горит %d хода, и его огонь виден всем: успейте дойти и потушить (E). Потушенный %d хода не зажечь. Каждый освящённый камень гасит ваш фонарь на клетку, каждый потушенный огонь возвращает свет. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы стали жертвой.\n\n" % [Match.WIN_SCORE, Match.PTS.catch, Match.PTS.douse, Match.PTS.holy, Match.PTS.spirit, Match.HOLD, Match.SEAL, Match.SPIRIT]
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом: прятуны не знают, куда пойдёте вы, вы — куда они. Кликните клетку в подсвеченной зоне, затем «Сделать ход». Рывок (Q) — дальше, но тратит выносливость.\n\n"
 		t += "[b]Что вы видите:[/b] всё в свете фонаря, кроме спрятанных в стогах. [b]Круг близости[/b] вокруг вас: широкий синий — прятуны далеко, жёлтый — близко (3–5 клеток), тесный красный — рядом (1–2). Круг «рядом», а в свете никого — обыщите стог (F).\n\n"
 		t += "[b]Улики:[/b] шум обряда (кольца), тревоги капканов, вороны, следы. «Выслеживание» читает только видимый след, «Нюх» — запах по ветру. Жёлтый голос уверен и не лжёт.\n\n"
 		t += "[b]Встреча:[/b] закончите ход рядом с прятуном или пройдите вплотную — оба тайно выбираете действие, затем d20. Каждые 3 хода зона-круг сужается."
 	else:
 		t = "[font_size=22]Вы — прятун %s «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [viewer, kit.name, kit.text]
-		t += "[b]Цель:[/b] вместе освятить %d камня (белые ромбы) до конца %d-го хода. Просто дожить мало.\n\n" % [Match.TASKS_TO_WIN, Match.MAX_TURNS]
+		t += "[b]Цель:[/b] первыми набрать %d очков: освятить камень — +%d, отнять у искателя дух — +%d. Искатель получает +%d за пойманного и +%d за потушенный огонь. Таймера нет: зона сужается, отсидеться не выйдет.\n\n" % [Match.WIN_SCORE, Match.PTS.holy, Match.PTS.spirit, Match.PTS.catch, Match.PTS.douse]
 		t += "[b]Свеча:[/b] без неё обряд не начать. Свечи спрятаны в тайниках — стогах, буреломе, под кронами. Встаньте туда и «Искать свечу» (G). «Чутьё» подсказывает, где пахнет воском; пустые тайники отмечаются. Пойманный роняет свечу.\n\n"
 		t += "[b]Обряд:[/b] со свечой у камня — «Обряд» (E). Камень загорится и будет гореть %d хода: огонь виден искателю сквозь туман, и он может его потушить. Догорел — камень освящён навсегда. Отвлекайте искателя от горящих камней.\n\n" % Match.HOLD
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом. Искатель не знает, куда вы пойдёте, — но и вы не знаете, куда он.\n\n"
@@ -1236,7 +1306,7 @@ func _update_ui() -> void:
 		if me.items[k] > 0:
 			inv.append("%s ×%d" % [Content.ITEMS[k].name, me.items[k]])
 	ui.head.tooltip_text = "%s\nЦель: %s\nсила %d · ловкость %d · шаг %d кл. · монеты %d · очки %d\nснаряжение: %s" % [kit.text,
-		"тушите огни, не дайте освятить %d камня" % v.tasks_to_win if seeker else "найти свечи и освятить %d камня" % v.tasks_to_win,
+		"ловите прятунов и тушите огни — первым до %d очков" % v.win_score if seeker else "найти свечи и освящать камни — первыми до %d очков" % v.win_score,
 		me.strength, me.agility, m.speed(m.players[viewer], order_extra.get("sprint", false)), me.coins, me.points, ", ".join(inv) if inv else "—"]
 	var d := ""
 	if me.caught:
@@ -1293,19 +1363,14 @@ func _update_ui() -> void:
 	# верхняя строка: ход · таймер · приказы · цель · огни · ветер
 	var ph := m.phase
 	var lbl := func(t: String) -> String: return "[font_size=11][color=#9a9078]%s[/color][/font_size]" % t
-	var line := "%s [font_size=20][b]%d[/b][/font_size][color=#6a6252]/%d[/color]    " % [lbl.call("ХОД"), v.turn, Match.MAX_TURNS]
+	var line := "%s [font_size=20][b]%d[/b][/font_size]    " % [lbl.call("ХОД"), v.turn]
 	if ph == Match.Phase.ENCOUNTER:
 		line += "[color=#e0603a]ВСТРЕЧА[/color]    "
 	elif my_turn and timer_on:
 		line += "[font_size=18][color=#%s]%d с[/color][/font_size]    " % [(COL.rust if phase_left < 6 else COL.paper).to_html(false), ceili(phase_left)]
 	var alive_n := m.players.values().filter(func(p): return not p.caught).size()
 	line += "%s %d/%d    " % [lbl.call("ПРИКАЗЫ"), m.orders.size(), alive_n]
-	var goal := ""
-	for i in v.tasks_to_win:
-		goal += "[color=#f2ead6]✦[/color]" if i < v.tasks_done else "[color=#4a4438]○[/color]"
-	line += "%s %s    " % [lbl.call("ОСВЯТИТЬ"), goal]
-	if seeker:
-		line += "%s %d/%d    " % [lbl.call("ПОТУШЕНО"), v.doused, v.douse_to_win]
+	line += "%s [font_size=18][color=#d9734a]%d[/color] : [color=#d9a64a]%d[/color][/font_size] [color=#6a6252]до %d[/color]    " % [lbl.call("СЧЁТ ИСКАТЕЛЬ : ПРЯТУНЫ"), v.score_s, v.score_h, v.win_score]
 	line += "%s %d/%d    " % [lbl.call("КАМНИ"), v.tasks.size(), v.tasks_total]
 	for t in v.tasks:
 		if t.done:
@@ -1611,7 +1676,7 @@ func _cell_info(c: Vector2i) -> String:
 			elif t.work > 0:
 				out.append("Камень: идёт обряд (%d/%d) — его видят все." % [t.work, v.task_work])
 			else:
-				out.append("Камень: прятун ведёт здесь обряд %d хода подряд, стоя на месте. Каждый ход обряда виден искателю. %d камня — победа прятунов." % [v.task_work, v.tasks_to_win])
+				out.append("Камень: прятун ведёт здесь обряд %d хода подряд, стоя на месте. Каждый ход обряда виден искателю. Освящённый — +%d очка прятунам." % [v.task_work, Match.PTS.holy])
 	if v.shops.has(c):
 		out.append("Ваша лавка: встаньте сюда, чтобы купить снаряжение.")
 	for t in v.tracks:
