@@ -12,4 +12,4 @@ config/features=PackedStringArray("4.7")
 window/size/viewport_width=1152
 window/size/viewport_height=648
 window/stretch/mode="canvas_items"
-window/stretch/aspect="keep"
+window/stretch/aspect="expand"

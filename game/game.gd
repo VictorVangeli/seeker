@@ -3,7 +3,7 @@ extends Node2D
 ## Слои как в concept/genart/topdown.html: карта и мазковое кольцо фонаря → свет и туман (light.gdshader)
 ## → клетки хода, следы, предметы, фигуры → виньетка и зерно (frame.gdshader). Справа — панель с кнопками.
 ## Аргументы: `-- autoplay`, `-- shot <png>`, `seed <n>`, `as <id>`, `time day|dusk|night`, `mode team|ffa`,
-## `skip <ход>` (боты играют за человека до хода), `rules` (показать правила на снимке).
+## `skip <ход>` (боты играют за человека до хода), `rules` (показать правила на снимке), `size WxH`, `hover <клетка>`.
 
 const Grid := preload("res://core/grid.gd")
 const Match := preload("res://core/match.gd")
@@ -13,24 +13,23 @@ const Bots := preload("res://game/bots.gd")
 const C := 54            # клетка, px
 const UNIT := C / 40.0   # px на единицу концепта (там клетка 40)
 const MAPW := 12 * C
-const PANEL := 504
-const MAP := [
-	"............",
-	"..##.....T..",
-	"..##..T.....",
-	"......~~~...",
-	".T....~~~.T.",
-	"......~~~...",
+const MAP := [   # избы 4×3, как в концепте
+	".........T..",
+	".####.......",
+	".####.T.....",
+	".####.~~~...",
+	"......~~~.T.",
+	".T....~~~...",
 	"..T.........",
-	"......T..##.",
-	"..rr.....##.",
-	"..rr..T.....",
+	"......T.####",
+	"..rr....####",
+	"..rr..T.####",
 	".T.......T..",
 	"............",
 ]
 const TASKS := [Vector2i(11, 6), Vector2i(4, 0), Vector2i(5, 11), Vector2i(0, 6)]
 const SHOPS := {Vector2i(3, 8): Match.Role.HIDER, Vector2i(2, 9): Match.Role.SEEKER}
-const SPAWN := {"S": Vector2i(6, 6), "H1": Vector2i(1, 1), "H2": Vector2i(10, 1), "H3": Vector2i(1, 10)}
+const SPAWN := {"S": Vector2i(6, 6), "H1": Vector2i(0, 0), "H2": Vector2i(10, 1), "H3": Vector2i(1, 10)}
 const IDS := ["S", "H1", "H2", "H3"]
 
 # Палитра концепта (OCHRE, сумерки) и цвета ролей из DESIGN.md
@@ -44,7 +43,7 @@ const COL := {
 }
 const TIME_LIGHT := {   # из TIME концепта: затемнение, тень, туман, сила тумана, свет
 	"day": {dark = 0.0, shade = Color("#000000"), fog = Color("#a9b4ad"), fog_a = 1.0, light = Color("#d99a45")},
-	"dusk": {dark = 0.3, shade = Color("#0e100b"), fog = Color("#79817a"), fog_a = 0.85, light = Color("#d99a45")},
+	"dusk": {dark = 0.15, shade = Color("#0e100b"), fog = Color("#a9b4ad"), fog_a = 0.9, light = Color("#d99a45")},   # Q28: дневная палитра, чуть темнее
 	"night": {dark = 0.74, shade = Color("#070a14"), fog = Color("#5c6478"), fog_a = 0.7, light = Color("#ffc46a")},
 }
 const CELL_TEXT := {
@@ -75,8 +74,14 @@ var rules_seen := false
 var tex := {}
 var font: Font
 
+var board: Node2D                 # поле целиком: масштабируется под экран
+var lamp: ColorRect
 var paint: ColorRect
 var light: ColorRect
+var panel_bg: ColorRect
+var scroll: ScrollContainer
+var modal_scroll: ScrollContainer
+var side := float(MAPW)          # сторона поля на экране
 var top: Node2D
 var frame: ColorRect
 var ui := {}                      # элементы панели
@@ -95,6 +100,7 @@ func _ready() -> void:
 		time_of_day = "dusk"
 	game_mode = arg.call("mode", "team")
 	stop_turn = int(arg.call("skip", "0"))
+	RenderingServer.set_default_clear_color(COL.ink)
 	var sys := SystemFont.new()
 	sys.font_names = PackedStringArray(["Georgia", "PT Serif", "Noto Serif", "DejaVu Serif", "serif"])
 	font = sys
@@ -109,10 +115,16 @@ func _ready() -> void:
 		print("AUTOPLAY OK turns=%d winner=%s tasks=%d events=%d" % [m.turn, Match.Role.keys()[m.winner], m.tasks_done, m.events.size()])
 		get_tree().quit(0 if m.phase == Match.Phase.OVER else 1)
 	elif args.has("shot"):
+		if args.has("size"):
+			var wh: PackedStringArray = arg.call("size", "1152x648").split("x")
+			get_window().size = Vector2i(int(wh[0]), int(wh[1]))
+			for i in 3:
+				await get_tree().process_frame
+			_layout()
 		if args.has("hover"):
 			hover = Vector2i(int(arg.call("hover", "0")) % 12, int(arg.call("hover", "0")) / 12)
 			_redraw()
-			_place_tip(_center(hover))
+			_place_tip(board.to_global(_center(hover)))
 		for i in 4:
 			await get_tree().process_frame
 		get_viewport().get_texture().get_image().save_png(args[args.find("shot") + 1])
@@ -123,30 +135,50 @@ func _ready() -> void:
 
 ## ponytail: PNG читаются напрямую с диска, без импорта Godot; для экспорта сборки — перевести на load() импортированных ресурсов.
 func _load_assets() -> void:
-	for name in ["map_" + time_of_day, "map_dusk", "seeker", "hider", "soul", "trap", "shop_seeker", "shop_hider", "task", "footprint", "decoy"]:
+	for name in ["map_day", "map_dusk", "seeker", "hider", "soul", "trap", "shop_seeker", "shop_hider", "task", "footprint", "decoy"]:
 		var path := ProjectSettings.globalize_path("res://assets/%s.png" % name)
 		if FileAccess.file_exists(path) and not tex.has(name):
 			var img := Image.load_from_file(path)
 			if img:
 				tex[name] = ImageTexture.create_from_image(img)
-	if tex.has("map_" + time_of_day):
-		tex.map = tex["map_" + time_of_day]
+	var map_name := "map_dusk" if time_of_day == "night" else "map_day"   # Q28: дневная палитра; «чуть темнее» даёт свет
+	if tex.has(map_name):
+		tex.map = tex[map_name]
 	elif tex.has("map_dusk"):
 		tex.map = tex.map_dusk
 
 
 func _build_layers() -> void:
+	panel_bg = ColorRect.new()
+	panel_bg.color = COL.ink
+	panel_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(panel_bg)
+	board = Node2D.new()
+	board.draw.connect(_draw_board)
+	add_child(board)
 	paint = _shader_rect("res://game/paint.gdshader")
 	paint.visible = not tex.has("map")          # запечённый фон уже написан маслом
+	_backbuffer()
+	lamp = _shader_rect("res://game/lamp.gdshader")
+	var mask := Image.create(12, 12, false, Image.FORMAT_L8)
+	for y in 12:
+		for x in 12:
+			# как в концепте: свет ложится на траву, тропу и воду; избы и кроны деревьев рисуются поверх своими мазками
+			mask.set_pixel(x, y, Color.BLACK if MAP[y][x] == "#" else (Color(0.5, 0.5, 0.5) if MAP[y][x] == "T" else Color.WHITE))
+	lamp.material.set_shader_parameter("mask", ImageTexture.create_from_image(mask))
+	_backbuffer()
 	light = _shader_rect("res://game/light.gdshader")
 	top = Node2D.new()
 	top.draw.connect(_draw_top)
-	add_child(top)
-	var bb := BackBufferCopy.new()
-	bb.copy_mode = BackBufferCopy.COPY_MODE_RECT
-	bb.rect = Rect2(0, 0, MAPW, MAPW)
-	add_child(bb)
+	board.add_child(top)
+	_backbuffer()
 	frame = _shader_rect("res://game/frame.gdshader")
+
+
+func _backbuffer() -> void:
+	var bb := BackBufferCopy.new()
+	bb.copy_mode = BackBufferCopy.COPY_MODE_VIEWPORT   # поле масштабируется — копируем весь экран
+	board.add_child(bb)
 
 
 func _shader_rect(path: String) -> ColorRect:
@@ -156,7 +188,7 @@ func _shader_rect(path: String) -> ColorRect:
 	var mat := ShaderMaterial.new()
 	mat.shader = load(path)
 	r.material = mat
-	add_child(r)
+	board.add_child(r)
 	return r
 
 
@@ -188,14 +220,17 @@ func _build_ui() -> void:
 	theme.set_color("font_color", "TooltipLabel", COL.paper)
 	theme.set_color("default_color", "RichTextLabel", COL.paper)
 
+	scroll = ScrollContainer.new()
+	scroll.theme = theme
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	add_child(scroll)
 	var root := MarginContainer.new()
-	root.position = Vector2(MAPW, 0)
-	root.size = Vector2(PANEL, MAPW)
-	root.theme = theme
-	for side in ["left", "right", "top", "bottom"]:
-		root.add_theme_constant_override("margin_" + side, 18 if side != "top" else 14)
-	add_child(root)
+	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for m_side in ["left", "right", "top", "bottom"]:
+		root.add_theme_constant_override("margin_" + m_side, 18 if m_side != "top" else 14)
+	scroll.add_child(root)
 	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", 8)
 	root.add_child(col)
 	for key in ["head", "status", "hint"]:
@@ -247,21 +282,64 @@ func _build_ui() -> void:
 	modal = PanelContainer.new()
 	modal.theme = theme
 	modal.add_theme_stylebox_override("panel", _box(Color(0.09, 0.085, 0.07, 0.96), COL.ochre, 22))
-	modal.position = Vector2(44, 60)
-	modal.size = Vector2(MAPW - 88, 0)
 	var mv := VBoxContainer.new()
 	mv.add_theme_constant_override("separation", 14)
 	modal.add_child(mv)
+	modal_scroll = ScrollContainer.new()
+	modal_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	mv.add_child(modal_scroll)
 	modal_text = RichTextLabel.new()
 	modal_text.bbcode_enabled = true
 	modal_text.fit_content = true
 	modal_text.scroll_active = false
-	modal_text.custom_minimum_size = Vector2(MAPW - 132, 0)
-	mv.add_child(modal_text)
+	modal_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	modal_scroll.add_child(modal_text)
 	var ok := _button(mv, "Понятно ⏎", _close_modal, "")
 	ok.size_flags_horizontal = Control.SIZE_SHRINK_END
 	modal.visible = false
 	add_child(modal)
+	get_viewport().size_changed.connect(_layout)
+	_layout()
+
+
+## Адаптивная раскладка: широкий экран — поле слева, панель справа; узкий/высокий — панель под полем.
+## Поле всегда целиком на экране, панель прокручивается.
+func _layout() -> void:
+	# базовый размер холста под ориентацию: текст не мельчает на высоких экранах
+	var win := Vector2(get_window().size)
+	var bw := clampf(win.x, 420.0, 720.0)
+	var base := Vector2i(1152, 648) if win.x >= win.y * 1.2 else Vector2i(int(bw), int(bw * win.y / win.x))
+	if get_window().content_scale_size != base:
+		get_window().content_scale_size = base
+		return                              # придёт новый size_changed
+	var vs := get_viewport_rect().size
+	var panel_rect: Rect2
+	if vs.x >= vs.y * 1.2:
+		side = minf(vs.y, vs.x - clampf(vs.x * 0.34, 340.0, 560.0))
+		board.position = Vector2(0, (vs.y - side) / 2)
+		panel_rect = Rect2(side, 0, vs.x - side, vs.y)
+	else:
+		side = minf(vs.x, vs.y * 0.58)
+		board.position = Vector2((vs.x - side) / 2, 0)
+		panel_rect = Rect2(0, side, vs.x, vs.y - side)
+	board.scale = Vector2.ONE * side / MAPW
+	panel_bg.position = panel_rect.position
+	panel_bg.size = panel_rect.size
+	scroll.get_child(0).custom_minimum_size.x = panel_rect.size.x - 15   # сначала сузить содержимое, иначе оно держит старую ширину
+	scroll.position = panel_rect.position + Vector2(3, 0)
+	scroll.size = panel_rect.size - Vector2(3, 0)
+	_fit_modal()
+	if m:
+		_redraw()
+
+
+func _fit_modal() -> void:
+	var w := minf(side - 40, 640.0)
+	modal_text.custom_minimum_size.x = w - 48
+	modal_scroll.custom_minimum_size = Vector2(w - 44, minf(side - 130, modal_text.get_content_height() + 4))
+	modal.reset_size()
+	modal.size.x = w
+	modal.position = board.position + Vector2((side - w) / 2, maxf(16, (side - modal.size.y) / 2))
 
 
 func _button(parent: Control, text: String, cb: Callable, tooltip: String) -> Button:
@@ -448,7 +526,9 @@ func _next_modal() -> void:
 		return
 	modal_text.text = modal_queue.pop_front()
 	modal.visible = true
-	modal.reset_size()
+	_fit_modal()
+	await get_tree().process_frame          # высота текста известна после раскладки
+	_fit_modal()
 
 
 func _close_modal() -> void:
@@ -474,7 +554,7 @@ func _redraw() -> void:
 		if last_pos.has(p.id) and last_pos[p.id] != p.pos:
 			facing[p.id] = Match.direction(last_pos[p.id], p.pos)
 		last_pos[p.id] = p.pos
-	queue_redraw()
+	board.queue_redraw()
 	top.queue_redraw()
 	_update_light()
 	_update_ui()
@@ -509,6 +589,13 @@ func _update_light() -> void:
 	var zr := _zone_rect(v.zone.center, mini(v.zone.radius, 20))
 	mat.set_shader_parameter("zone_px", Vector4(zr.position.x, zr.position.y, zr.end.x, zr.end.y))
 	frame.material.set_shader_parameter("map_size", Vector2(MAPW, MAPW))
+	var lm: ShaderMaterial = lamp.material
+	lm.set_shader_parameter("map_size", Vector2(MAPW, MAPW))
+	lm.set_shader_parameter("unit", UNIT)
+	lm.set_shader_parameter("lamp_px", center)
+	lm.set_shader_parameter("ring_r", _ring_r(v))
+	lm.set_shader_parameter("on", 1.0 if seeker else 0.0)
+	lm.set_shader_parameter("light_col", Vector3(tl.light.r, tl.light.g, tl.light.b))
 
 
 func _update_ui() -> void:
@@ -663,8 +750,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 				_confirm()
 		_redraw()
 	elif ev is InputEventMouseMotion:
-		var c := Vector2i(ev.position / C)
-		var h := c if m.grid.inside(c) and ev.position.x < MAPW else Vector2i(-1, -1)
+		var lp := board.to_local(ev.position)
+		var c := Vector2i(lp / C)
+		var h := c if lp.x >= 0 and lp.y >= 0 and m.grid.inside(c) else Vector2i(-1, -1)
 		if h != hover:
 			hover = h
 			top.queue_redraw()
@@ -672,8 +760,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 	elif ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
 		if modal.visible:
 			return
-		var c := Vector2i(ev.position / C)
-		if not m.grid.inside(c) or ev.position.x >= MAPW or m.phase == Match.Phase.OVER:
+		var lp := board.to_local(ev.position)
+		var c := Vector2i(lp / C)
+		if lp.x < 0 or lp.y < 0 or not m.grid.inside(c) or m.phase == Match.Phase.OVER:
 			return
 		if m.players[viewer].caught:
 			var err := m.soul_signal(viewer, c)
@@ -704,9 +793,10 @@ func _place_tip(at: Vector2) -> void:
 	tip_text.text = _cell_info(hover)
 	tip.reset_size()
 	var p := at + Vector2(18, 18)
-	if p.x + tip.size.x > MAPW:
+	var vs := get_viewport_rect().size
+	if p.x + tip.size.x > vs.x:
 		p.x = at.x - tip.size.x - 12
-	if p.y + tip.size.y > MAPW:
+	if p.y + tip.size.y > vs.y:
 		p.y = at.y - tip.size.y - 12
 	tip.position = p
 	tip.visible = true
@@ -820,40 +910,26 @@ func _h(a: int, b: int) -> float:
 	return float(hash([a, b, m.seed_value]) % 10000) / 10000.0
 
 
-func _draw() -> void:
-	var v := m.view_for(viewer)
-	draw_rect(Rect2(MAPW, 0, PANEL, MAPW), COL.ink)
-	draw_rect(Rect2(MAPW, 0, 3, MAPW), Color(COL.ochre, 0.4))
+func _draw_board() -> void:
 	if tex.has("map"):
-		draw_texture_rect(tex.map, Rect2(0, 0, MAPW, MAPW), false)
+		board.draw_texture_rect(tex.map, Rect2(0, 0, MAPW, MAPW), false)
 	else:
 		_draw_flat_map()
-	# кольцо фонаря, как в концепте: линия 4 цвета света .6, разбитая мазками
-	if v.lamp > 0 and not v.me.caught:
-		var c := _center(v.me.pos)
-		var r := _ring_r(v)
-		var n := 72
-		for k in n:
-			var a0 := TAU * k / n + (_h(k, 1) - 0.5) * 0.04
-			var a1 := a0 + TAU / n * (0.55 + _h(k, 2) * 0.5)
-			var rr := r + (_h(k, 3) - 0.5) * 4.0
-			var col := Color(COL.lamp, 0.45 + _h(k, 4) * 0.3).lerp(Color("#f0c27a"), _h(k, 5) * 0.3)
-			draw_arc(c, rr, a0, a1, 4, col, 4.0 * UNIT * (0.7 + _h(k, 6) * 0.6), true)
 
 
 func _draw_flat_map() -> void:
-	draw_rect(Rect2(0, 0, MAPW, MAPW), COL.grass)
+	board.draw_rect(Rect2(0, 0, MAPW, MAPW), COL.grass)
 	for y in 12:
 		for x in 12:
 			var c := Vector2i(x, y)
 			var r := Rect2(Vector2(c) * C, Vector2(C, C))
 			match MAP[y][x]:
-				"#": draw_rect(r.grow(-1), COL.roof)
-				"~": draw_rect(r, COL.water)
-				"r": draw_rect(r, Color(COL.risky, 0.8))
+				"#": board.draw_rect(r.grow(-1), COL.roof)
+				"~": board.draw_rect(r, COL.water)
+				"r": board.draw_rect(r, Color(COL.risky, 0.8))
 				"T":
-					draw_circle(_center(c), C * 0.45, COL.tree)
-					draw_circle(_center(c) - Vector2(5, 5), C * 0.25, COL.tree_hi)
+					board.draw_circle(_center(c), C * 0.45, COL.tree)
+					board.draw_circle(_center(c) - Vector2(5, 5), C * 0.25, COL.tree_hi)
 
 
 # ---------- отрисовка: поверх света ----------

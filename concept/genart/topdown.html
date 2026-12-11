@@ -390,16 +390,16 @@ function render(hash,time=TIME_Q,view=VIEW_Q,target){
 // буфер 1152×1152 (клетка 96). Без фигур, маркеров, круга, сетки, тумана: это рисует Godot.
 const BAKE_HASH='0x5eeca1e2b7f04a1d9c3e8f6a2b1d4c7e9f0a3b5c6d7e8f9a0b1c2d3e4f5a6b7c';
 const GAME_MAP=[
- '............',
- '..##.....T..',
- '..##..T.....',
- '......~~~...',
- '.T....~~~.T.',
- '......~~~...',
+ '.........T..',
+ '.####.......',
+ '.####.T.....',
+ '.####.~~~...',
+ '......~~~.T.',
+ '.T....~~~...',
  '..T.........',
- '......T..##.',
- '..rr.....##.',
- '..rr..T.....',
+ '......T.####',
+ '..rr....####',
+ '..rr..T.####',
  '.T.......T..',
  '............'];
 let PATHSEGS=null;
@@ -413,9 +413,9 @@ function sceneGrid(F,hash,pal,map,time){
   const r=stream(hash,'layout'),tr=stream(hash,'trees'),Wd=map[0].length*CELL,Hd=map.length*CELL;TREES.length=0;
   fill(3,pal.grass,path.rect(0,0,Wd,Hd));
   for(let i=0;i<30;i++)fill(3,r()<.5?pal.grass2:pal.grassDk,path.ell(r()*Wd,r()*Hd,24+r()*50,14+r()*30,r()*3),.4);
-  // тропа (декоративная, по свободным клеткам): от двери избы на юг, вдоль ряда 7, вниз по столбцу 5; ветка от второй избы
+  // тропа (декоративная, по свободным клеткам): от двери избы на юг, вдоль ряда 7, вниз по столбцу 5; ветка от второй избы на восток
   const P=(i,j)=>[i*CELL,j*CELL];
-  const routes=[[[3.5,3],[3.5,7.5],[0,7.5]],[[3.5,7.5],[5.5,7.5],[5.5,12]],[[10,9],[10,9.5],[12,9.5]]];
+  const routes=[[[3,4],[3,7.5],[0,7.5]],[[3,7.5],[5.5,7.5],[5.5,12]],[[10,10],[10,10.5],[12,10.5]]];
   PATHSEGS=[];
   routes.forEach((rt,ri)=>{const pts=[];for(let k=0;k<rt.length-1;k++){const[a,b]=P(...rt[k]),[c,d]=P(...rt[k+1]);PATHSEGS.push([[a,b],[c,d]]);
       for(let t=0;t<1;t+=.1){const x=a+(c-a)*t,y=b+(d-b)*t,w=(vnoise(x/30,y/30,ri+40)-.5)*6;pts.push([x+(d-b?w:0),y+(c-a?w:0)]);}}
@@ -437,7 +437,7 @@ function sceneGrid(F,hash,pal,map,time){
     for(let k=0;k<32;k++){const a=k/32*Math.PI*2,m=.82+.18*vnoise(Math.cos(a)*2+5,Math.sin(a)*2+5,fnv1a(hash)&255);pp.push([cxw+Math.cos(a)*rx*m,cyw+Math.sin(a)*ry*m]);}
     fill(4,pal.water,path.poly(pp));line(pal.water2,4,1,[[cxw-rx*.4,cyw-ry*.3],[cxw,cyw-ry*.4],[cxw+rx*.3,cyw-ry*.1]],4);
     for(let k=0;k<16;k++){const[x,y]=pp[(k*2)%32];fill(10,pal.reed,path.ell(x+(cxw-x)*.08,y+(cyw-y)*.08,1.6,5,r()*3),.9);}}
-  // избы 2×2: двускатная крыша сверху, окно на юг — свет на землю
+  // избы 4×3, как в концепте: двускатная крыша сверху, окно на юг — свет на землю
   for(const[i0,j0,i1,j1]of blocks(cellsOf(map,'#'))){const X=i0*CELL,Y=j0*CELL,Wh=(i1-i0+1)*CELL,Hh=(j1-j0+1)*CELL;
     fill(10,'#1e1510',path.rect(X+5,Y+7,Wh-4,Hh-4),.6);
     fill(10,'#2a1d16',path.rect(X+2,Y+2,Wh-4,Hh-4));
