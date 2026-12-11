@@ -430,6 +430,7 @@ void fragment() {
 	ui.phase = rich.call(th)
 	ui.phase.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ui.phase.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ui.phase.tooltip_text = "▲ огни: направление, ходов до освящения / ходов пути до него (синий — успеваете)."
 	ui.wind = rich.call(th)
 	ui.tbar = ProgressBar.new()
 	ui.tbar.show_percentage = false
@@ -1303,9 +1304,17 @@ func _update_ui() -> void:
 	for i in v.tasks_to_win:
 		goal += "[color=#f2ead6]✦[/color]" if i < v.tasks_done else "[color=#4a4438]○[/color]"
 	line += "%s %s    " % [lbl.call("ОСВЯТИТЬ"), goal]
+	if seeker:
+		line += "%s %d/%d    " % [lbl.call("ПОТУШЕНО"), v.doused, v.douse_to_win]
+	line += "%s %d/%d    " % [lbl.call("КАМНИ"), v.tasks.size(), v.tasks_total]
 	for t in v.tasks:
 		if t.done:
-			line += "[color=#f08a3a]▲ %s · %d[/color]  " % [Match.DIRS[Match.direction(me.pos, t.pos)] if t.pos != me.pos else "здесь", t.burn]
+			var where: String = Match.DIRS[Match.direction(me.pos, t.pos)] if t.pos != me.pos else "здесь"
+			if seeker:
+				var ok_t: bool = t.eta <= t.burn
+				line += "[color=#f08a3a]▲ %s %d[/color][color=%s]/%d[/color]  " % [where, t.burn, "#8fb0d8" if ok_t else "#b2553f", t.eta]
+			else:
+				line += "[color=#f08a3a]▲ %s · держать %d[/color]  " % [where, t.burn]
 	if v.zone.radius < 20:
 		line += "  [color=#b2553f]зона %d[/color]" % v.zone.radius
 	ui.phase.text = line
@@ -1411,8 +1420,13 @@ func _hint(v: Dictionary, my_turn: bool) -> String:
 	var t := ""
 	if me.role == Match.Role.SEEKER:
 		var lead := ""
-		if v.tasks.any(func(x): return x.work > 0 and not x.done):
-			lead = "[color=#e0603a]Идёт обряд — камень светится. Сорвите его![/color] "
+		var fires: Array = v.tasks.filter(func(x): return x.done)
+		fires.sort_custom(func(a, b): return a.eta < b.eta)
+		if not fires.is_empty():
+			var f: Dictionary = fires[0]
+			lead = ("[color=#e0603a]Огонь %s: освятится через %d, путь %d — успеваете, «Потушить» (E).[/color] " if f.eta <= f.burn else "[color=#b2553f]Огонь %s: освятится через %d, путь %d — не успеть.[/color] ") % [Match.DIRS[Match.direction(me.pos, f.pos)] if f.pos != me.pos else "здесь", f.burn, f.eta]
+			if fires.size() > 1:
+				lead += "Огней %d — выберите один. " % fires.size()
 		elif v.band == "рядом" and not v.others.any(func(o): return o.role == Match.Role.HIDER and not o.caught):
 			lead = "Круг «рядом», а в свете никого — обыщите стог (F). "
 		t = lead + "кликните клетку в подсвеченной зоне. Улики: шум, тревоги ▲, вороны, следы."
@@ -1426,7 +1440,7 @@ func _hint(v: Dictionary, my_turn: bool) -> String:
 		elif m.grid.get_cell(me.pos) == Grid.Cell.HIDE or m.grid.get_cell(target) == Grid.Cell.HIDE:
 			t = "стог — «Спрятаться» (Z): станете невидимы даже в свете фонаря."
 		else:
-			t = "идите к камню (белый ромб). Стога прячут, деревья скрывают следы."
+			t = ("идите к найденному камню (белый ромб) и зажгите его. " if not v.tasks.filter(func(x): return not x.done and not x.holy).is_empty() else "камни ещё не найдены — разведывайте: найденные отмечаются на карте и миникарте. ") + "Огонь горит %d хода — уводите искателя от него." % Match.HOLD
 		for o in v.others:
 			if o.role == Match.Role.SEEKER and o.get("vulnerable", false):
 				t = "[color=#d9a64a]Искатель уязвим — подойдите вплотную и «Напасть» (A)![/color] " + t
@@ -1902,7 +1916,7 @@ func _draw_pointers() -> void:
 		pts.append([p, Color("#e0603a"), "Тревога"])
 	for t in v.tasks:
 		if t.done:
-			pts.append([t.pos, Color("#f08a3a"), "Огонь · %d" % t.burn])
+			pts.append([t.pos, Color("#f08a3a"), ("Огонь · освятится через %d · путь %d" % [t.burn, t.eta]) if t.eta > 0 else "Огонь · %d" % t.burn])
 	for p in v.noises:
 		pts.append([p, COL.paper, "Шум обряда"])
 	for p in v.crows:
