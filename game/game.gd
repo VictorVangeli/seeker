@@ -708,8 +708,8 @@ func _camera(snap := false) -> void:
 	var mapsz := Vector2(MAPW, MAPW) * sc
 	var want := safe.get_center() - cam * sc
 	for ax in 2:
-		var lo: float = safe.end[ax] - mapsz[ax] - safe.size[ax] * 0.3
-		var hi: float = safe.position[ax] + safe.size[ax] * 0.3
+		var lo: float = safe.end[ax] - mapsz[ax] - safe.size[ax] * 0.22
+		var hi: float = safe.position[ax] + safe.size[ax] * 0.22
 		want[ax] = clampf(want[ax], lo, hi) if lo <= hi else safe.get_center()[ax] - mapsz[ax] / 2
 	board.position = want if snap else board.position.lerp(want, 0.2)
 
@@ -1667,7 +1667,11 @@ func _update_ui() -> void:
 	# голоса: уверенный — яркая рамка, догадка — тусклая
 	for ch in ui.voices.get_children():
 		ch.queue_free()
-	for vo in v.voices.slice(0, 3):
+	var said := {}
+	for vo in v.voices:
+		if said.has(vo.text) or said.size() >= 3:     # одна и та же улика — один раз
+			continue
+		said[vo.text] = true
 		var pc := PanelContainer.new()
 		var st := _box(Color(0.075, 0.07, 0.055, 0.8), COL.ochre if vo.sure else Color(COL.muted, 0.35), 10)
 		st.set_corner_radius_all(3)
