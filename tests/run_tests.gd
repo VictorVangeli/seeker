@@ -6,6 +6,7 @@ extends SceneTree
 const Grid := preload("res://core/grid.gd")
 const Combat := preload("res://core/combat.gd")
 const Match := preload("res://core/match.gd")
+const Game := preload("res://game/game.gd")
 
 var _n := 0
 var _fails: Array[String] = []
@@ -20,7 +21,7 @@ func ok(cond: bool, msg: String) -> void:
 func _initialize() -> void:
 	var groups := {
 		grid = t_grid, phases = t_phases, info = t_info, fog = t_fog,
-		combat = t_combat, determinism = t_determinism, __fail__ = t_fail,
+		combat = t_combat, determinism = t_determinism, roles = t_roles, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -225,3 +226,16 @@ func t_determinism() -> void:
 			differs = true
 			break
 	ok(differs, "разные зёрна дают разные партии")
+
+
+func t_roles() -> void:
+	var r := RandomNumberGenerator.new()
+	r.seed = 99
+	var count := {}
+	for i in 4000:
+		var id := Game.pick_human(r)
+		count[id] = count.get(id, 0) + 1
+	ok(count.keys().size() == 4, "выпадают все 4 роли: %s" % count)
+	ok(absf(count.get("S", 0) / 4000.0 - 0.25) < 0.03, "искатель примерно в 1 из 4 партий: %s" % count)
+	ok(Game.pick_human(r, "H2") == "H2", "роль можно задать явно")
+	ok(Game.IDS.has(Game.pick_human(r, "нет такой")), "неизвестная роль — случайная из списка")

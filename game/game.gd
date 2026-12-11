@@ -37,7 +37,8 @@ const COL := {
 
 var m: Match
 var rng := RandomNumberGenerator.new()
-var human := {"S": true, "H1": false, "H2": false, "H3": false}
+const IDS := ["S", "H1", "H2", "H3"]
+var human := {}                   # id -> true, если этим игроком управляет человек
 var viewer := "S"                 # чьими глазами рисуем
 var target := Vector2i(-1, -1)
 var trap_mode := false
@@ -49,10 +50,11 @@ var log_lines: Array[String] = []
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
-	new_match(int(Time.get_unix_time_from_system()) if not args.has("autoplay") else 5)
+	_add_paint_layer()
+	var seed_value := int(args[args.find("seed") + 1]) if args.has("seed") else int(Time.get_unix_time_from_system())
+	new_match(seed_value, args[args.find("as") + 1] if args.has("as") else "")
 	if args.has("autoplay"):
-		for k in human:
-			human[k] = false
+		human.clear()
 		_advance()
 		print("AUTOPLAY OK turns=%d winner=%s events=%d" % [m.turn, Match.Role.keys()[m.winner], m.events.size()])
 		get_tree().quit(0 if m.phase == Match.Phase.OVER else 1)
@@ -63,7 +65,12 @@ func _ready() -> void:
 		get_tree().quit()
 
 
-func new_match(seed_value: int) -> void:
+## Кем играет человек: случайная роль из IDS (1 из 4 — искатель), если не задана явно.
+static func pick_human(r: RandomNumberGenerator, forced := "") -> String:
+	return forced if IDS.has(forced) else IDS[r.randi() % IDS.size()]
+
+
+func new_match(seed_value: int, forced := "") -> void:
 	var g := Grid.new(12, 12)
 	for y in 12:
 		for x in 12:
@@ -75,7 +82,12 @@ func new_match(seed_value: int) -> void:
 	m.add_player("H1", Match.Role.HIDER, Vector2i(1, 1), {agility = 14})
 	m.add_player("H2", Match.Role.HIDER, Vector2i(10, 1), {strength = 13})
 	m.add_player("H3", Match.Role.HIDER, Vector2i(1, 10), {sense = 1})
-	log_lines = ["Партия началась. Прятуны прячутся."]
+	var me := pick_human(rng, forced)
+	human = {me: true}
+	viewer = me
+	log_lines = ["Партия началась. Вы — %s (%s)." % [me, "искатель" if me == "S" else "прятун"]]
+	if paint:
+		paint.material.set_shader_parameter("seed", float(seed_value % 1000))
 	_advance()
 
 
@@ -115,6 +127,20 @@ func _collect(before: int) -> void:
 		log_lines.append(e if parts.size() < 2 else "%s: %s" % [parts[0], NAMES.get(parts[1].split(" ")[0], parts[1])])
 
 
+var paint: ColorRect
+
+
+## Живописный проход поверх поля (панель не задевает): game/paint.gdshader.
+func _add_paint_layer() -> void:
+	paint = ColorRect.new()
+	paint.size = Vector2(12 * C, 12 * C)
+	paint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://game/paint.gdshader")
+	paint.material = mat
+	add_child(paint)
+
+
 func _reset_input() -> void:
 	target = m.players[viewer].pos
 	trap_mode = false
@@ -126,6 +152,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 		match ev.keycode:
 			KEY_R:
 				new_match(int(Time.get_unix_time_from_system()))
+			KEY_P:
+				paint.visible = not paint.visible
 			KEY_T:
 				trap_mode = not trap_mode
 			KEY_F:
@@ -266,7 +294,7 @@ func _panel(v: Dictionary) -> void:
 		_text(Vector2(x + 16, y), "Оглушён: скорость снижена", 15, Color.ORANGE_RED)
 		y += 24
 	y += 10
-	for s in ["Клик — куда идти", "T — поставить ловушку рядом", "Enter — сделать ход", "R — новая партия"]:
+	for s in ["Клик — куда идти", "T — поставить ловушку рядом", "Enter — сделать ход", "R — новая партия, новая роль", "P — живопись вкл/выкл"]:
 		_text(Vector2(x + 16, y), s, 13, COL.muted)
 		y += 20
 	y += 14

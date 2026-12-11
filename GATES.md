@@ -47,7 +47,20 @@ Scope: чистая логика партии без графики — сетк
 - [x] G9: поле — партия целиком разыгрывается ботами через сцену игры без ошибок скриптов
   CHECK: godot --headless --path . -- autoplay
   EXPECT: /^AUTOPLAY OK turns=\d+ winner=(SEEKER|HIDER)/m
-  EVIDENCE: automatic-evidence=v1; definition-sha256=1bc0e1060d845db9414a61d582f81bc1c97cfeef8b15099a0c835ded1b039e30; exit=0; EXPECT=matched; output-sha256=888b52f59fefc95c16ecca2207acb0411a123b07bd0140881dda87f0037e0e78; output-bytes=116; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+  EVIDENCE: automatic-evidence=v1; definition-sha256=1bc0e1060d845db9414a61d582f81bc1c97cfeef8b15099a0c835ded1b039e30; exit=0; EXPECT=matched; output-sha256=c90d3d5c30d821273b94478c58c44c44193fe7f392544054a9350305e4cfee0f; output-bytes=116; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
 
 - [x] G10: окно поля — клетки, круг фонаря, достижимые клетки, туман войны и панель видны на снимке
   EVIDENCE: manual 2026-12-11 — снимок `godot --path . -- shot field.png` (896×576, Metal, M1 Pro) просмотрен: сетка 12×12 с избами, болотом, деревьями и рискованной зоной; круг фонаря радиусом 3 вокруг искателя; рамки достижимых за 3 шага клеток в обход болота; дымка за кругом; панель «Круг: далеко», ловушек 2, подсказки управления
+
+- [x] G11: роли — человек получает случайную роль (искатель ≈ 1 из 4), роль можно задать явно
+  CHECK: godot --headless --path . -s tests/run_tests.gd -- roles
+  EXPECT: /^PASS roles \d+$/m
+  EVIDENCE: automatic-evidence=v1; definition-sha256=bcec8aef6616d4dcc66ed481d619a764f2d6648593598c29b2b99a1e3318023f; exit=0; EXPECT=matched; output-sha256=132d48086f49c49b8dda6c2c092a57141fbb0425af5eae313e147fa22e07611e; output-bytes=86; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+
+- [x] G12: шейдер «масло» компилируется и окно отрисовывается без ошибок шейдеров и скриптов
+  CHECK: godot --path . -- shot "${TMPDIR:-/tmp}/seeker_gate.png" seed 3 as S > "${TMPDIR:-/tmp}/seeker_gate.log" 2>&1; test -s "${TMPDIR:-/tmp}/seeker_gate.png" && echo "png-ok"; grep -c "ERROR" "${TMPDIR:-/tmp}/seeker_gate.log" || true
+  EXPECT: /png-ok\n0\s*$/
+  EVIDENCE: automatic-evidence=v1; definition-sha256=e48fe02637a42da0d33897f4ee576b37ee4d025991507e15727c6ee193577d15; exit=0; EXPECT=matched; output-sha256=57f0ab26a9fc1f217383d24bb22c6b785ecbec2fce526fcaa68bac8d8d4608aa; output-bytes=9; shell=/bin/sh; cwd=/Users/Vangeli/Documents/Dev Projects/Seeker; path=e6949745633e/24 entries
+
+- [x] G13: на снимке поле выглядит написанным мазками (Кувахара, мазки по ветру, холст), панель не задета, за прятуна видно своё поле без искателя
+  EVIDENCE: manual 2026-12-11 — снимки `shot … seed 3 as S` и `as H3` просмотрены: трава и болото в вытянутых по ветру мазках с разбросом тона, края изб и болота рваные, зерно холста; панель справа чёткая; у H3 виден только он сам у (1,10), искателя и круга нет, подсказка «При встрече: побег (F)»
