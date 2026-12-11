@@ -50,7 +50,22 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 	var v := m.view_for(id)
 	var seekers: Array = v.others.filter(func(o): return o.role == Match.Role.SEEKER and not o.caught)
 	var threats: Array = seekers.map(func(o): return o.pos)
-	var open_tasks: Array = v.tasks.filter(func(t): return not t.done).map(func(t): return t.pos)
+	var open_tasks: Array = v.tasks.filter(func(t): return not t.done and not t.holy and t.sealed == 0).map(func(t): return t.pos)
+	if me.relic <= 0:          # без свечи цель — тайники: стога, бурелом, кроны, где ещё не искали
+		open_tasks = []
+		for y in m.grid.h:
+			for x in m.grid.w:
+				var c := Vector2i(x, y)
+				var cl := m.grid.get_cell(c)
+				if (cl == Grid.Cell.HIDE or cl == Grid.Cell.RISKY or cl == Grid.Cell.COVER) and not v.dug.has(c):
+					open_tasks.append(c)
+		for x in v.voices:     # «Чутьё» тянет к свече
+			if x.skill == "Чутьё":
+				for d in Match.DIRS:
+					if x.text.contains(Match.DIRS[d]):
+						open_tasks = open_tasks.filter(func(c): return Match.direction(me.pos, c) == d) + [me.pos + d]
+				if x.text.contains("прямо здесь"):
+					return {move = me.pos, dig = true, on_found = hider_choice(m, id, rng)}
 	var order := {on_found = hider_choice(m, id, rng)}
 	for o in seekers:     # хитрость: искатель в силке или оглушён — напасть
 		if o.vulnerable:
@@ -81,7 +96,9 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 			best_score = score
 			best = c
 	# у камня и угрозы рядом нет — вести обряд (весь ход стоя на месте)
-	if open_tasks.has(me.pos) and not danger and m.tasks.any(func(t): return t.pos == me.pos and (t.by == "" or t.by == id)):
+	if me.relic <= 0 and open_tasks.has(me.pos) and not danger:
+		return {move = me.pos, dig = true, on_found = order.on_found}
+	if me.relic > 0 and open_tasks.has(me.pos) and not danger and m.tasks.any(func(t): return t.pos == me.pos and (t.by == "" or t.by == id)):
 		order.move = me.pos
 		order.ritual = true
 		return order
@@ -110,10 +127,19 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 	var goal = null
 	var seen: Array = v.others.filter(func(o): return o.role == Match.Role.HIDER and not o.caught)
 	var rituals: Array = v.tasks.filter(func(t): return t.work > 0 and not t.done)
+	var burning: Array = v.tasks.filter(func(t): return t.done and not t.holy)
+	# стоит у горящего камня и прятуна не видно — тушить
+	if seen.is_empty() and burning.any(func(t): return t.pos == me.pos):
+		return {stance = order.stance, douse = true, move = me.pos}
+	burning.sort_custom(func(a, b): return Grid.dist(a.pos, me.pos) < Grid.dist(b.pos, me.pos))
 	if not seen.is_empty():
 		goal = seen[0].pos
 	elif not rituals.is_empty():           # обряд виден сквозь туман — сорвать
 		goal = rituals[0].pos
+	elif not burning.is_empty():
+		goal = burning[0].pos               # горящий камень — потушить, пока не освятился
+	elif not v.barks.is_empty():
+		goal = v.barks[0]
 	elif not v.alarms.is_empty():
 		goal = v.alarms[0]
 	elif not v.crows.is_empty():
@@ -136,7 +162,7 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator) -> Di
 				strongest = t
 		goal = strongest.pos
 	if goal == null:
-		var open_tasks: Array = v.tasks.filter(func(t): return not t.done)
+		var open_tasks: Array = v.tasks.filter(func(t): return not t.done and not t.holy)
 		if not open_tasks.is_empty():
 			goal = open_tasks[rng.randi() % open_tasks.size()].pos     # прятунам туда всё равно идти
 	var sprint: bool = goal != null and Grid.dist(goal, me.pos) > m.speed(me) and me.stamina >= Match.SPRINT_COST + 2

@@ -1,7 +1,7 @@
 extends RefCounted
 ## Сетка-локация: типы клеток, проходимость, достижимость за N шагов.
 
-enum Cell { OPEN, COVER, RISKY, WALL, HIDE }   # HIDE — стог или куст, где можно спрятаться
+enum Cell { OPEN, COVER, RISKY, WALL, HIDE, FORD }   # HIDE — стог; FORD — брод: 3 шага, без следов и запаха
 
 var w: int
 var h: int
@@ -41,6 +41,8 @@ const DIRS: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), 
 ## Цена входа в клетку: под кронами и в буреломе — 2 шага (короткий путь лесом медленный, зато без следов).
 func cost(p: Vector2i) -> int:
 	var c := get_cell(p)
+	if c == Cell.FORD:
+		return 3
 	return 2 if c == Cell.COVER or c == Cell.RISKY else 1
 
 

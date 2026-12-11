@@ -75,21 +75,4 @@ func _init() -> void:
 
 
 func _make(sd: int, weather := "") -> Match:
-	var g := Grid.new(12, 12)
-	for y in 12:
-		for x in 12:
-			var ch: String = Game.MAP[y][x]
-			g.set_cell(Vector2i(x, y), Game.CELL_OF.get(ch, Grid.Cell.OPEN))
-	var m := Match.new(g, sd, "dusk", "team", weather)
-	var r := RandomNumberGenerator.new()
-	r.seed = sd
-	var sk: Array = Content.ROLES.keys().filter(func(k): return Content.ROLES[k].side == Content.SEEKER)
-	var hk: Array = Content.ROLES.keys().filter(func(k): return Content.ROLES[k].side == Content.HIDER)
-	m.add_player("S", Match.Role.SEEKER, Game.SPAWN.S, {role = sk[r.randi() % 3], strength = 12, agility = 11, endurance = 12})
-	for i in 3:
-		var id: String = Game.IDS[i + 1]
-		m.add_player(id, Match.Role.HIDER, Game.SPAWN[id], {role = hk[i], agility = 12 + r.randi() % 3})
-	m.set_tasks(Game.TASKS)
-	for c in Game.SHOPS:
-		m.set_shop(c, Game.SHOPS[c])
-	return m
+	return Game.build_match(sd, "dusk", "team", weather)

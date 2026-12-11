@@ -387,21 +387,25 @@ function render(hash,time=TIME_Q,view=VIEW_Q,target){
 // ================= Запекание ассетов для Godot (DESIGN «Графика») =================
 // topdown.html?bake=1 → в <pre id="bake"> JSON {имя: dataURL}; перезапечь: concept/genart/bake.sh
 // Карта игры 12×12 из game/game.gd (MAP). Дизайн 480×480 при клетке 40 — те же размеры мазков, что в концепте;
-// буфер 1152×1152 (клетка 96). Без фигур, маркеров, круга, сетки, тумана: это рисует Godot.
+// буфер N·96 × N·96 (клетка 96). Без фигур, маркеров, круга, сетки, тумана: это рисует Godot.
 const BAKE_HASH='0x5eeca1e2b7f04a1d9c3e8f6a2b1d4c7e9f0a3b5c6d7e8f9a0b1c2d3e4f5a6b7c';
-const GAME_MAP=[
- '........TT..',
- '.####...TT..',
- '.####.......',
- '.####.~~~.h.',
- '......~~~.TT',
- 'TTh...~~~.TT',
- 'TT........h.',
- '......TT####',
- '..rr..TT####',
- '..rr....####',
- '.T..TT..h...',
- '..h.TT......'];
+const GAME_MAP=[   // 16×16, то же в game/game.gd MAP: ':' тропа, '~' река, 'f' брод, 'b' мост, 'd' будка, 'h' стог
+ '..TT...:..~~.TTT',
+ '.####..:..~~.TTT',
+ '.####d.:..~~..TT',
+ '.####..:..ff..TT',
+ '...:::::..~~....',
+ 'h..:TT..~~~.h...',
+ '...:TT..~~..TT..',
+ '::::::::bb::TT::',
+ 'TT...h..~~...###',
+ 'TT......~~..d###',
+ '..rr...~~....###',
+ '..rrr..~~.h.:TT.',
+ '.rrr..~~....:TT.',
+ 'TT..h.~~..T.:...',
+ 'TT....ff..T.:.TT',
+ '......~~....:.TT'];
 let PATHSEGS=null;
 function segAngle(x,y){let best=0,bd=1e9;for(const[[a,b],[c,d]]of PATHSEGS){const dx=c-a,dy=d-b,t=Math.max(0,Math.min(1,((x-a)*dx+(y-b)*dy)/(dx*dx+dy*dy))),dd=Math.hypot(a+dx*t-x,b+dy*t-y);if(dd<bd){bd=dd;best=Math.atan2(dy,dx);}}return best;}
 function cellsOf(map,ch){const out=[];map.forEach((row,j)=>[...row].forEach((c,i)=>{if(c===ch)out.push([i,j]);}));return out;}
@@ -415,7 +419,10 @@ function sceneGrid(F,hash,pal,map,time){
   for(let i=0;i<30;i++)fill(3,r()<.5?pal.grass2:pal.grassDk,path.ell(r()*Wd,r()*Hd,24+r()*50,14+r()*30,r()*3),.4);
   // тропа (декоративная, по свободным клеткам): от двери избы на юг, вдоль ряда 7, вниз по столбцу 5; ветка от второй избы на восток
   const P=(i,j)=>[i*CELL,j*CELL];
-  const routes=[[[3,4],[3,7.5],[0,7.5]],[[3,7.5],[4.5,7.5],[4.5,9.5],[7.5,9.5],[7.5,12]],[[10,10],[10,10.5],[12,10.5]]];
+  // тропа — по клеткам ':' (и мосту 'b'): отрезки между центрами соседних клеток
+  const onPath=(i,j)=>map[j]&&(map[j][i]===':'||map[j][i]==='b');const routes=[];
+  for(let j=0;j<map.length;j++)for(let i=0;i<map[0].length;i++)if(onPath(i,j)){
+    if(onPath(i+1,j))routes.push([[i+.5,j+.5],[i+1.5,j+.5]]);if(onPath(i,j+1))routes.push([[i+.5,j+.5],[i+.5,j+1.5]]);}
   PATHSEGS=[];
   routes.forEach((rt,ri)=>{const pts=[];for(let k=0;k<rt.length-1;k++){const[a,b]=P(...rt[k]),[c,d]=P(...rt[k+1]);PATHSEGS.push([[a,b],[c,d]]);
       for(let t=0;t<1;t+=.1){const x=a+(c-a)*t,y=b+(d-b)*t,w=(vnoise(x/30,y/30,ri+40)-.5)*6;pts.push([x+(d-b?w:0),y+(c-a?w:0)]);}}
@@ -432,18 +439,33 @@ function sceneGrid(F,hash,pal,map,time){
       for(let b=0;b<3;b++){const t=r()-.5,bx=x+c*L*t,by=y+sn*L*t,ba=a+(r()<.5?1:-1)*(.6+r()*.5);line('#2e2216',1.2,1,[[bx,by],[bx+Math.cos(ba)*7,by+Math.sin(ba)*7]],10);}}
     for(let k=0;k<3;k++){const x=X+8+r()*(Wz-16),y=Y+8+r()*(Hz-16);fill(10,'#4a3624',path.ell(x,y,4.5,4.5));fill(10,'#8a6a44',path.ell(x,y,2.6,2.6));} // пни
   }
-  // стога ('h'): круглый стог сена сверху — тень вбок, купол из соломы мазками от верхушки, жердь в центре
-  for(const[i,j]of cellsOf(map,'h')){const x=(i+.5)*CELL,y=(j+.5)*CELL,R=15+r()*2;
-    fill(3,'#000000',path.ell(x+6,y+5,R+2,R-1,0),.28);                                   // тень
-    fill(4,'#8a6a34',path.ell(x,y,R,R,0),.95);fill(4,'#b08a4a',path.ell(x-2,y-2,R*.8,R*.8,0),.9);
-    for(let k=0;k<34;k++){const a=r()*Math.PI*2,rr=R*(.15+r()*.85),L=4+r()*6;               // соломины к краю
-      const px=x+Math.cos(a)*rr,py=y+Math.sin(a)*rr;line(r()<.5?'#d8b874':'#9a7640',1+r(),.85,[[px,py],[px+Math.cos(a)*L,py+Math.sin(a)*L]],10);}
-    fill(10,'#e2c88a',path.ell(x-3,y-3,R*.32,R*.32,0),.7);fill(10,'#5a4024',path.ell(x,y,2.2,2.2,0),1);}
-  // болото (только в своих клетках)
-  for(const[i0,j0,i1,j1]of blocks(cellsOf(map,'~'))){const cxw=(i0+i1+1)/2*CELL,cyw=(j0+j1+1)/2*CELL,rx=(i1-i0+1)*CELL/2-4,ry=(j1-j0+1)*CELL/2-4,pp=[];
-    for(let k=0;k<32;k++){const a=k/32*Math.PI*2,m=.82+.18*vnoise(Math.cos(a)*2+5,Math.sin(a)*2+5,fnv1a(hash)&255);pp.push([cxw+Math.cos(a)*rx*m,cyw+Math.sin(a)*ry*m]);}
-    fill(4,pal.water,path.poly(pp));line(pal.water2,4,1,[[cxw-rx*.4,cyw-ry*.3],[cxw,cyw-ry*.4],[cxw+rx*.3,cyw-ry*.1]],4);
-    for(let k=0;k<16;k++){const[x,y]=pp[(k*2)%32];fill(10,pal.reed,path.ell(x+(cxw-x)*.08,y+(cyw-y)*.08,1.6,5,r()*3),.9);}}
+  // стога ('h'): продолговатая скирда, а не круг — светлая солома, конёк, две перевязи, длинная тень (не путать с кронами)
+  for(const[i,j]of cellsOf(map,'h')){const x=(i+.5)*CELL,y=(j+.5)*CELL,a=(r()-.5)*.6,L=17,Wd=10,c=Math.cos(a),sn=Math.sin(a);
+    const P=(u,v)=>[x+c*u-sn*v,y+sn*u+c*v],body=[];for(let k=0;k<24;k++){const t=k/24*Math.PI*2;body.push(P(Math.cos(t)*L,Math.sin(t)*Wd*(Math.abs(Math.cos(t))>.7?.85:1)));}
+    fill(3,'#000000',path.poly(body.map(([u,v])=>[u+9,v+7])),.35);
+    fill(10,'#c9a95e',path.poly(body));fill(10,'#e3cb86',path.poly(body.map(([u,v])=>[x+(u-x)*.7-2,y+(v-y)*.55-3])),.9);
+    for(let k=0;k<26;k++){const u=(r()-.5)*2*L*.9,side=r()<.5?-1:1,v=side*(1+r()*Wd*.85);line(r()<.5?'#f0dc9c':'#a8884a',.9,.9,[P(u,v*.25),P(u+side*3,v)],10);}
+    line('#8a6a34',1.6,1,[P(-L*.85,0),P(L*.85,0)],10);
+    for(const u of[-L*.45,L*.45])line('#5a4024',2.2,1,[P(u,-Wd),P(u+1.5,Wd)],10);}
+  // река: каждая клетка '~','f','b' — толстый круг воды, вместе — сплошное русло; камыш по берегам
+  const wet=(i,j)=>map[j]&&'~fb'.includes(map[j][i]);
+  for(let j=0;j<map.length;j++)for(let i=0;i<map[0].length;i++)if(wet(i,j)){const x=(i+.5)*CELL,y=(j+.5)*CELL;
+    fill(4,pal.water,path.ell(x,y,CELL*.74,CELL*.74,0));
+    for(const[di,dj]of[[1,0],[0,1]])if(wet(i+di,j+dj))fill(4,pal.water,path.rect(x-CELL*.55+di*CELL*.5,y-CELL*.55+dj*CELL*.5,CELL*1.1,CELL*1.1));}
+  for(let j=0;j<map.length;j++)for(let i=0;i<map[0].length;i++)if(wet(i,j)){const x=(i+.5)*CELL,y=(j+.5)*CELL;
+    line(pal.water2,3,.7,[[x-10,y-4],[x,y-7],[x+9,y-2]],4);
+    for(const[di,dj]of[[1,0],[-1,0],[0,1],[0,-1]])if(!wet(i+di,j+dj)&&r()<.8)for(let k=0;k<3;k++)fill(10,pal.reed,path.ell(x+di*CELL*.62+(r()-.5)*24*(dj?1:0.3),y+dj*CELL*.62+(r()-.5)*24*(di?1:0.3),1.6,5,r()*3),.9);}
+  // брод: мель светлее, камни-переступы
+  for(const[i,j]of cellsOf(map,'f')){const x=(i+.5)*CELL,y=(j+.5)*CELL;fill(4,mix(pal.water,pal.path,.35),path.ell(x,y,CELL*.6,CELL*.5,0),.85);
+    for(let k=0;k<5;k++)fill(10,'#8d8a7a',path.ell(x-14+k*7,y+(r()-.5)*10,4+r()*2,3+r()*1.5,r()*3),.95);}
+  // мост: настил из досок поперёк реки
+  for(const[i,j]of cellsOf(map,'b')){const X=i*CELL,Y=(j+.5)*CELL;fill(10,'#000000',path.rect(X-2,Y-9,CELL+4,22),.3);
+    for(let k=0;k<6;k++)fill(10,k%2?'#7a5a3a':'#8d6a46',path.rect(X-1+k*(CELL+2)/6,Y-12,(CELL+2)/6-1,24));
+    line('#4a3424',2,1,[[X-2,Y-12],[X+CELL+2,Y-12]],10);line('#4a3424',2,1,[[X-2,Y+12],[X+CELL+2,Y+12]],10);}
+  // будка с собакой у избы
+  for(const[i,j]of cellsOf(map,'d')){const x=(i+.5)*CELL,y=(j+.5)*CELL;fill(10,'#000000',path.rect(x-9,y-7,22,20),.35);
+    fill(10,'#5a3a24',path.rect(x-11,y-10,22,18));line('#2a1a10',3,1,[[x-11,y-1],[x+11,y-1]],10);
+    fill(10,'#6a5a4a',path.ell(x+4,y+13,5,3.5,.3));fill(10,'#3a2a1c',path.ell(x+8,y+12,2.5,2.5,0));}
   // избы 4×3, как в концепте: двускатная крыша сверху, окно на юг — свет на землю
   for(const[i0,j0,i1,j1]of blocks(cellsOf(map,'#'))){const X=i0*CELL,Y=j0*CELL,Wh=(i1-i0+1)*CELL,Hh=(j1-j0+1)*CELL;
     fill(10,'#1e1510',path.rect(X+5,Y+7,Wh-4,Hh-4),.6);
@@ -456,7 +478,12 @@ function sceneGrid(F,hash,pal,map,time){
   // деревья: ель или берёза кроной сверху
   const[b0,b1]=BIRCH[F['Берёзы']].map(c=>time==='dusk'?mix(c,'#14150e',.28):c);
   // кроны крупнее клетки, как в концепте (R 26–44): блок 2×2 — R 42, одиночное — R 26 (то же в game.gd tree_crowns)
-  for(const[i0,j0,i1,j1]of blocks(cellsOf(map,'T'))){const n=Math.min(i1-i0,j1-j0)+1,x=(i0+n/2)*CELL,y=(j0+n/2)*CELL,R=n>1?42:26;
+  // кроны — тем же жадным правилом, что game.gd tree_crowns: блок 2×2 → R 42, одиночная клетка → R 26
+  const kT=(i,j)=>i+','+j,usedT=new Set(),isT=(i,j)=>map[j]&&map[j][i]==='T';
+  for(let j=0;j<map.length;j++)for(let i=0;i<map[0].length;i++){if(!isT(i,j)||usedT.has(kT(i,j)))continue;
+    const big=isT(i+1,j)&&isT(i,j+1)&&isT(i+1,j+1)&&!usedT.has(kT(i+1,j))&&!usedT.has(kT(i,j+1))&&!usedT.has(kT(i+1,j+1)),n=big?2:1;
+    for(let a=0;a<n;a++)for(let b=0;b<n;b++)usedT.add(kT(i+a,j+b));
+    const x=(i+n/2)*CELL,y=(j+n/2)*CELL,R=big?42:26;
     if(tr()<.35){fill(10,'#0f1610',path.ell(x+R*.25,y+R*.3,R,R),.45);fill(6,b0,path.ell(x,y,R,R));fill(6,b1,path.ell(x-R*.25,y-R*.25,R*.55,R*.55));fill(7,'#d6cfbb',path.rect(x-2,y-2,4,4));}
     else{TREES.push([x,y,R]);fill(10,'#0f1610',path.ell(x+R*.25,y+R*.3,R,R),.5);
       fill(5,pal.pine0,path.ell(x,y,R,R));fill(5,pal.pine1,path.ell(x-R*.2,y-R*.2,R*.62,R*.62));fill(5,pal.pine2,path.ell(x-R*.3,y-R*.3,R*.28,R*.28));}}
@@ -465,7 +492,7 @@ function grain(out,canvas,hash,a=.09){const gw=canvas.width,gh=canvas.height,gr=
   const gc=gr.getContext('2d'),im=gc.createImageData(gw,gh),hh=fnv1a(hash+'grain');
   for(let y=0;y<gh;y++)for(let x=0;x<gw;x++){const q=(y*gw+x)*4,nn=ih(x,y,hh)*.5+vnoise(x/3,y/1.2,hh)*.5;im.data[q]=im.data[q+1]=im.data[q+2]=nn*255;im.data[q+3]=255;}
   gc.putImageData(im,0,0);out.save();out.setTransform(1,0,0,1,0,0);out.globalAlpha=a;out.globalCompositeOperation='overlay';out.drawImage(gr,0,0);out.restore();}
-function bakeMap(hash,time,px=1152){
+function bakeMap(hash,time,px=GAME_MAP[0].length*96){
   const keep=[W0,H0];W0=GAME_MAP[0].length*CELL;H0=GAME_MAP.length*CELL;
   const F=features(hash),pal=palette(time),prep=()=>{const c=document.createElement('canvas');c.width=W0;c.height=H0;return c.getContext('2d',{willReadFrequently:true});};
   C=prep();I=prep();T=T||document.createElement('canvas').getContext('2d');
@@ -501,6 +528,30 @@ function bakeAll(hash){
     part(x,y,path.poly([[-4,-6],[0,-12],[4,-6]]),[-5,-13,5,-5],'#7a6648',lv,h+504,{len:3,wid:1.3,den:3,sh:1}); // узел
     limb(x,y,[[6,7],[13,12],[16,16]],2.2,ROLE.hider,h+505);                                               // синяя тряпица
     limb(x,y,[[-9,-4],[-16,-13]],2,'#6b5034',h+506);part(x,y,path.ell(-18,-15,3.4,3.4),[-22,-19,-14,-11],'#8a6a44',lv,h+507,{len:2.6,wid:1.2,den:3,sh:1});} ); // трещотка
+  // огонь на камне: язычки мазками от центра, жёлтое ядро (кладётся поверх камня; мерцание — анимацией в Godot)
+  res.fire=bakeSprite((o,x,y,lv)=>{const{part,limb}=figHelpers(o);
+    part(x,y,path.ell(0,2,13,9),[-14,-8,14,12],'#7a2a14',lv,h+600,{dir:(X,Y)=>Math.atan2(Y-2,X),len:3,wid:1.6,den:4,sh:1});
+    for(let k=0;k<7;k++){const a=-Math.PI/2+(k-3)*.42,L=10+ih(k,1,h+601)*7;limb(x,y,[[Math.cos(a)*3,2+Math.sin(a)*3],[Math.cos(a)*L*.6,Math.sin(a)*L*.7-2],[Math.cos(a)*L*.9,Math.sin(a)*L-6]],2.6,k%2?'#e07a2a':'#c84a1c',h+602+k);}
+    for(let k=0;k<4;k++){const a=-Math.PI/2+(k-1.5)*.5;limb(x,y,[[0,1],[Math.cos(a)*7,Math.sin(a)*8-2]],2,'#f6d06a',h+612+k);}
+    part(x,y,path.ell(0,0,3.5,3.5),[-4,-4,4,4],'#fff0b0',lv,h+620,{len:2,wid:1.2,den:3,sh:0});});
+  // лист берёзы/осины — частица ветра
+  res.leaf=bakeSprite((o,x,y,lv)=>{const{part,limb}=figHelpers(o);
+    part(x,y,path.poly([[0,-12],[7,-4],[6,6],[0,12],[-6,6],[-7,-4]]),[-8,-13,8,13],'#c8962e',lv,h+630,{dir:()=>Math.PI/2,len:3,wid:1.4,den:4,sh:1.5});
+    limb(x,y,[[0,-11],[0,15]],1.1,'#6a4a1c',h+631);});
+  // клуб дыма из трубы — частица
+  res.smoke=bakeSprite((o,x,y,lv)=>{const{part}=figHelpers(o);
+    part(x,y,path.ell(0,0,16,13),[-17,-14,17,14],'#9a9a92',lv,h+640,{dir:(X,Y)=>Math.atan2(Y,X)+Math.PI/2,len:5,wid:2.4,den:3,sh:0});
+    part(x,y,path.ell(-4,-4,8,6),[-12,-10,4,2],'#c2c2b8',lv,h+641,{len:4,wid:2,den:3,sh:0});});
+  // ворона сверху, крылья раскрыты
+  res.crow=bakeSprite((o,x,y,lv)=>{const{part,limb}=figHelpers(o);
+    for(const s1 of[-1,1])part(x,y,path.poly([[s1*3,-2],[s1*20,-9],[s1*24,-3],[s1*14,3],[s1*3,4]]),[s1<0?-25:2,-10,s1<0?-2:25,5],'#1c1c22',lv,h+650+(s1>0),{dir:()=>s1*.3,len:3.5,wid:1.6,den:4,sh:1});
+    part(x,y,path.ell(0,0,4,8),[-5,-9,5,9],'#26262c',lv,h+653,{dir:()=>Math.PI/2,len:3,wid:1.5,den:4,sh:1});
+    part(x,y,path.poly([[-2,-8],[0,-13],[2,-8]]),[-3,-14,3,-7],'#3a3a40',lv,h+654,{len:2,wid:1,den:3,sh:0});});
+  // силок: петля из бечёвки на колышке
+  res.snare=bakeSprite((o,x,y,lv)=>{const{part,limb}=figHelpers(o);grounded(o,x,y+1,10,8,lv,h+660);
+    const pts=[];for(let k=0;k<=16;k++){const a=k/16*Math.PI*2;pts.push([Math.cos(a)*9,Math.sin(a)*7]);}limb(x,y,pts,1.4,'#c9a870',h+661);
+    limb(x,y,[[9,0],[17,-6]],1.4,'#c9a870',h+662);part(x,y,path.ell(18,-7,2.6,2.6),[15,-10,21,-4],'#5a4024',lv,h+663,{len:2,wid:1,den:3,sh:1});});
+  // молния не рисуется: вспышка — шейдером
   const json={};for(const[k,c]of Object.entries(res))json[k]=c.toDataURL('image/png');
   const pre=document.createElement('pre');pre.id='bake';pre.textContent=JSON.stringify(json);document.body.appendChild(pre);document.body.dataset.done='bake';return res;}
 
