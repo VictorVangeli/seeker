@@ -23,6 +23,7 @@ func _init() -> void:
 	var choices := {}
 	for sd in n:
 		var m := _make(sd + 1, weather_only)
+		var lit_seen := {}
 		var rng := RandomNumberGenerator.new()
 		rng.seed = sd + 1
 		while m.phase != Match.Phase.OVER:
@@ -41,7 +42,8 @@ func _init() -> void:
 							st.seen_turns += 1
 						var fire: Array = v.tasks.filter(func(t): return t.done)
 						for t in fire:
-							if t.burn == Match.HOLD - 1:          # огонь только что загорелся
+							if not lit_seen.has(t.pos + Vector2i(m.turn - Match.HOLD + t.burn, 0) * 100):   # огонь только что загорелся (срок может быть короче — перекличка)
+								lit_seen[t.pos + Vector2i(m.turn - Match.HOLD + t.burn, 0) * 100] = true
 								st.fires += 1
 								st.fires_ok += 1 if t.eta <= t.burn else 0
 						# развилка: к каждому из двух огней успеть можно, к обоим — нет

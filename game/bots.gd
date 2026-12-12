@@ -54,6 +54,11 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator, advise
 	var open_tasks: Array = v.tasks.filter(func(t): return not t.done and not t.holy and t.sealed == 0).map(func(t): return t.pos)
 	if open_tasks.any(func(c): return _zone_ok(v, c)):        # камни в круге — в первую очередь: за кругом туман выдаёт и забирает
 		open_tasks = open_tasks.filter(func(c): return _zone_ok(v, c))
+	var lit: Array = v.tasks.filter(func(t): return t.done).map(func(t): return t.pos)
+	if me.relic > 0 and not lit.is_empty() and open_tasks.size() > 1:   # развилка: второй огонь — подальше от первого, искатель не успеет к обоим
+		var apart: Array = open_tasks.filter(func(c): return lit.all(func(f): return Grid.dist(c, f) >= 5))
+		if not apart.is_empty():
+			open_tasks = apart
 	if me.relic > 0 and open_tasks.is_empty():     # камней не знаем — разведка: ближайшие неразведанные клетки в круге
 		open_tasks = _unexplored(m, me.pos, Match.Role.HIDER, v)
 	if me.relic <= 0:          # без свечи цель — тайники: стога, бурелом, кроны, где ещё не искали

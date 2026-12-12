@@ -53,6 +53,8 @@ const ZONE_WARN := 3       # сужение объявляют за стольк
 const RELOCATE := 1
 const TASKS_TO_WIN := 3     # столько камней нужно освятить
 const SEAL := 2            # потушенный камень столько ходов нельзя зажечь
+const ECHO := 1             # развилка: камень, зажжённый, пока горит другой (не ближе ECHO_APART), освятится на столько ходов быстрее
+const ECHO_APART := 5
 const HOLD := 7            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
 const RELICS := 9          # свечей-реликвий в тайниках; без свечи обряд не начать
 const BARK := 2            # собака лает, если кто-то закончил фазу в стольких шагах от будки
@@ -733,8 +735,9 @@ func _resolve_hiders() -> void:
 				t.work += 1
 				noises.append({pos = h.pos + Vector2i(rng.randi_range(-1, 1), rng.randi_range(-1, 1)), turn = turn + 1})
 				if t.work >= TASK_WORK:
+					var echo: bool = tasks.any(func(x): return x != t and x.done and not x.holy and Grid.dist(x.pos, t.pos) >= ECHO_APART)
 					t.done = true
-					t.lit = turn
+					t.lit = turn - (ECHO if echo else 0)     # огни перекликаются: второй вдали от первого горит короче
 					t.by = ""
 					t.work = 0
 					h.relic -= 1
@@ -742,7 +745,7 @@ func _resolve_hiders() -> void:
 						known.get_or_add(role, {})[t.pos] = true
 					h.coins += 2
 					h.points += 3
-					events.append("%s зажёг камень — %d хода до освящения" % [h.id, HOLD])
+					events.append("%s зажёг камень — %d хода до освящения%s" % [h.id, HOLD - (ECHO if echo else 0), " (огни перекликаются)" if echo else ""])
 				else:
 					events.append("%s начал обряд (%d из %d)" % [h.id, t.work, TASK_WORK])
 		if grid.get_cell(h.pos) == Grid.Cell.RISKY:

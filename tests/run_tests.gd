@@ -26,7 +26,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, echo = t_echo, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -1016,3 +1016,20 @@ func t_stuck() -> void:
 	var o3 := Bots.seeker_order(w, "S", rng)
 	var before := w.grid.path(Vector2i(5, 5), Vector2i(5, 3), 999).size()
 	ok(o3.move != Vector2i(5, 5) and w.grid.path(o3.move, Vector2i(5, 3), 999).size() < before, "цель за стеной — бот идёт в обход (%s)" % str(o3))
+
+
+## Развилка: камень, зажжённый, пока вдали горит другой, освящается на ECHO ходов быстрее; рядом — нет.
+func t_echo() -> void:
+	for apart in [true, false]:
+		var m := new_match()
+		var far := Vector2i(10, 10) if apart else Vector2i(6, 7)
+		m.set_tasks([Vector2i(5, 5), far])
+		m.tasks[0].done = true
+		m.tasks[0].lit = m.turn
+		m.players.S.pos = Vector2i(0, 11)
+		m.players.H.pos = far
+		m.players.H.relic = 1
+		var lit_turn := m.turn
+		m.submit("S", {move = m.players.S.pos})
+		m.submit("H", {move = far, ritual = true})
+		ok(m.tasks[1].done and m.tasks[1].lit == lit_turn - (Match.ECHO if apart else 0), "%s: второй огонь %s (lit %d, ход %d)" % ["вдали" if apart else "рядом", "горит короче" if apart else "горит полный срок", m.tasks[1].lit, lit_turn])

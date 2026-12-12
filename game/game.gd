@@ -96,8 +96,8 @@ const TIPS := {
 	"snare_s": ["Вы в силке", "Ход стоите на месте и уязвимы: прятун рядом может напасть и отнять дух. Обыск (F) снимает силки на соседней клетке."],
 	"cage": ["Клеть", "Пойманный сидит в клети у старта искателя. Товарищ, вставший рядом, «Выручить» (Y) — освободит (+1 прятунам). Не выручили — через %d хода вернётся сам, у края круга, без свечи."],
 	"cage_s": ["Клеть", "Пойманный ждёт в клети у вашего старта. Прятуны попробуют его выручить — стерегите клеть или ловите остальных. Через %d хода он вернётся сам."],
-	"fire_s": ["Огонь на камне", "Горит %d хода, потом камень освящён: +%d прятунам. Дойдите и «Потушить» (E): +%d вам. Внизу видно, успеваете ли."],
-	"fire_h": ["Огонь горит", "Камень освятится через %d хода (+%d). Искатель видит огонь — уводите его, ставьте силки, зажигайте второй камень в другом конце."],
+	"fire_s": ["Огонь на камне", "Горит %d хода, потом камень освящён: +%d прятунам. Дойдите и «Потушить» (E): +%d вам. Над огнём видно, успеваете ли. Загорится второй вдали — к обоим не успеть: выбирайте, какой тушить."],
+	"fire_h": ["Огонь горит", "Камень освятится через %d хода (+%d). Искатель видит огонь и пойдёт тушить. [b]Развилка:[/b] зажгите второй камень в 5+ клетках — огни перекликаются, второй горит на ход меньше, и к обоим искатель не успеет."],
 	"spirit": ["Дух искателя", "Отнять дух: победить искателя в драке, когда он в силке или оглушён, или он сам задержится в тумане. Каждый дух — +1 прятунам; дух 0 — прятуны побеждают."],
 	"dice": ["Бросок", "Рискованное действие решает кубик d20 + параметр героя против сложности. Шанс видно на кнопках способа (1, 2) до приказа."],
 	"respawn": ["Возвращение", "Пойманный прятун вернулся из тумана у края круга — без свечи. Искать её придётся снова."],
@@ -898,7 +898,7 @@ func _place_hud() -> void:
 	ui.right.reset_size()
 	ui.right.position = Vector2(vs.x - ui.right.size.x - mg, ui.sys.position.y + ui.sys.size.y + 10)
 	ui.tipcard.reset_size()
-	ui.tipcard.position = Vector2(vs.x - ui.tipcard.size.x - 16, 56)       # справа сверху: центр карты свободен
+	ui.tipcard.position = Vector2(vs.x - ui.tipcard.size.x - 16, 178)      # справа, под объявлениями: центр карты свободен
 	ui.goal.reset_size()
 	ui.goal.position = Vector2(mg, maxf(ui.top.position.y + ui.top.size.y, ui.score_box.position.y + ui.score_box.size.y) + 10)
 	ui.goal.visible = not narrow
@@ -1833,6 +1833,8 @@ func _objective(v: Dictionary) -> Dictionary:
 		if not fires.is_empty():
 			var f: Dictionary = fires[0]
 			out.lines.append(["Огонь горит: ещё %d хода — уводите искателя" % f.burn, "now"])
+			if has_candle:
+				out.lines.append(["Развилка: второй камень в %d+ клетках — горит на ход меньше" % Match.ECHO_APART, "now"])
 		if has_candle and not stones.is_empty():
 			out.cell = near.call(stones)
 			out.label = "камень · зажечь здесь"
@@ -3121,6 +3123,23 @@ func _draw_top() -> void:
 					t.draw_circle(cc, 6.0, Color(0.05, 0.04, 0.03, 0.6))
 					t.draw_arc(cc, 6.0, 0, TAU, 16, Color(COL.paper, 0.7), 1.2, true)
 					t.draw_string(font_ui, cc + Vector2(-2.5, 3.5), "?", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(COL.paper, 0.8))
+	for tk in v.tasks:                       # развилка: над каждым огнём — успеет ли искатель
+		if not tk.done:
+			continue
+		var txt := ""
+		var col := COL.paper
+		if v.me.role == Match.Role.SEEKER and not v.me.caught:
+			var ok_go: bool = tk.eta <= tk.burn
+			txt = "дойдёте за %d · горит %d" % [tk.eta, tk.burn]
+			col = Color("#8fd07a") if ok_go else Color("#e0603a")
+		else:
+			txt = "освятится через %d" % tk.burn
+			col = Color("#f3b24a")
+		var fw := font_ui.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 12
+		var fp := _center(tk.pos) + Vector2(-fw / 2, C * 0.42)
+		t.draw_rect(Rect2(fp, Vector2(fw, 17)), Color(0.05, 0.045, 0.035, 0.88))
+		t.draw_rect(Rect2(fp, Vector2(fw, 17)), Color(col, 0.8), false, 1.0)
+		t.draw_string(font_ui, fp + Vector2(6, 13), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
 	if goal.get("cell", Vector2i(-1, -1)).x >= 0 and not v.me.caught:     # цель шага: флажок и подпись
 		var gc := _center(goal.cell)
 		var bob := sin(Time.get_ticks_msec() / 420.0) * 3.0
