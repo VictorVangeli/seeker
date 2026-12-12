@@ -22,7 +22,11 @@ const ZONE_GROW := 3       # каждый горящий и освящённый
 const WIN_SCORE := 12      # гонка очков: первый набравший 12 побеждает (бот против бота ~50 % при HOLD 6)
 const PTS := {catch = 3, douse = 4, holy = 4, spirit = 1, fog = 1, rescue = 1}   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
 const ROUND_LEN := 3
-const ZONE_PLAN := [[1, 99], [8, 6], [14, 4], [20, 2]]   # акты: с какого хода круг тумана какого радиуса (карта 16×16)
+## Круг тумана: до ZONE_START — тумана нет (разведка); потом круг во всю карту и сужается равномерно,
+## не больше клетки за ход, до ZONE_MIN к ходу ZONE_END. Никого не отрезает разом — есть время отойти.
+const ZONE_START := 6
+const ZONE_END := 20
+const ZONE_MIN := 2
 const WARMTH := 8          # тепло прятуна: в чистом поле −1 за ход в дождь, грозу, туман (в сухую — раз в 3 хода), в стогу +1, у огня +2
 const COLD_EVERY := 3      # в сухую погоду поле студит раз в столько ходов
 const FIRE_WARM := 2       # огонь греет в этом радиусе — и виден всем: тепло стоит риска
@@ -246,16 +250,22 @@ func current_round() -> int:
 ## Радиус круга тумана на ходу at (по умолчанию — сейчас).
 func zone_radius(at := -1) -> int:
 	var t := turn if at < 0 else at
-	var r := 99
-	for step in ZONE_PLAN:
-		if t >= step[0]:
-			r = step[1]
-	if r >= 50:
-		return r
+	if t < ZONE_START:
+		return 99
+	var k := clampf(float(t - ZONE_START) / (ZONE_END - ZONE_START), 0.0, 1.0)
+	var r := roundi(lerpf(zone_r0(), ZONE_MIN, k))
 	r += zone_grow()
 	if t >= ENDGAME:
 		r = maxi(1, r - 1 - (t - ENDGAME) / ENDGAME_STEP)
 	return r
+
+
+## Радиус, с которого туман начинает: круг накрывает всю карту до дальнего угла.
+func zone_r0() -> int:
+	var far := 0.0
+	for c in [Vector2i(0, 0), Vector2i(grid.w - 1, 0), Vector2i(0, grid.h - 1), Vector2i(grid.w - 1, grid.h - 1)]:
+		far = maxf(far, Vector2(c - zone_center).length())
+	return ceili(far)
 
 
 ## Следующее сужение: {turn, radius} или {}.
@@ -302,7 +312,7 @@ func place_zone() -> void:
 		for x in range(3, grid.w - 3):
 			var c := Vector2i(x, y)
 			var score := rng.randf()
-			for k in [[ZONE_PLAN[-1][1], 1, 10.0], [ZONE_PLAN[-2][1], 3, 3.0], [ZONE_PLAN[-3][1], 5, 1.0]]:
+			for k in [[2, 1, 10.0], [4, 3, 3.0], [6, 5, 1.0]]:
 				var n: int = tasks.filter(func(t): return Vector2(t.pos - c).length() <= k[0] + 0.5).size()
 				score += mini(n, k[1]) * k[2]
 			if score > best:
@@ -922,6 +932,8 @@ func _end_turn() -> void:
 		phase = Phase.ORDERS
 		if zone_radius() != zone_radius(turn - 1):
 			events.append("туман сходится: круг %d" % zone_radius())
+			if turn == ZONE_START:
+				events.append("туман поднялся")
 		_rescue()
 		_respawn()
 		if weather == "гроза" and rng.randf() < 0.3:
@@ -1096,6 +1108,18 @@ func track_strength(s: Dictionary, t: Dictionary) -> float:
 	return (1.0 - float(age) / life) * (1.0 - float(beyond) / (sight + 1))
 
 
+## Чутьё прятуна без свечи: направление и полоса расстояния до ближайшего тайника со свечой — {} если свеча есть.
+func _scent(me: Dictionary) -> Dictionary:
+	if me.role != Role.HIDER or me.relic > 0 or me.caught or relics.is_empty():
+		return {}
+	var near: Dictionary = relics[0]
+	for x in relics:
+		if Grid.dist(x.pos, me.pos) < Grid.dist(near.pos, me.pos):
+			near = x
+	var dd: int = Grid.dist(near.pos, me.pos)
+	return {dir = direction(me.pos, near.pos), lo = 0 if dd <= 2 else (3 if dd <= 5 else 6), hi = 2 if dd <= 2 else (5 if dd <= 5 else 99)}
+
+
 static func direction(from: Vector2i, to: Vector2i) -> Vector2i:
 	var d := to - from
 	if absi(d.x) >= absi(d.y):
@@ -1204,6 +1228,7 @@ func view_for(id: String) -> Dictionary:
 			eta = eta(me, t.pos) if t.done and me.role == Role.SEEKER and not me.caught else 0}),
 		tasks_total = tasks.size(), doused = doused, score_s = score[Role.SEEKER], score_h = score[Role.HIDER], win_score = WIN_SCORE,
 		dug = dug.map(func(x): return x.pos) if me.role == Role.HIDER else [],
+		scent = _scent(me),
 		barks = barks.filter(func(b): return b.turn >= turn - 1 and b.role != me.role).map(func(b): return b.pos),
 		flash = flash == turn, kennels = kennels.duplicate(),
 		tasks_done = tasks_done, tasks_to_win = TASKS_TO_WIN,
