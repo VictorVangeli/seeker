@@ -216,18 +216,18 @@ func _build_layers() -> void:
 	board = Node2D.new()
 	board.draw.connect(_draw_board)
 	add_child(board)
-	paint = _shader_rect("res://game/paint.gdshader")
+	paint = _shader_rect("res://game/paint.gdshader", true)
 	paint.visible = not tex.has("map")          # запечённый фон уже написан маслом
 	_backbuffer()
 	lamp = _shader_rect("res://game/lamp.gdshader")
 	_backbuffer()
-	light = _shader_rect("res://game/light.gdshader")
+	light = _shader_rect("res://game/light.gdshader", true)
 	top = Node2D.new()
 	top.draw.connect(_draw_top)
 	board.add_child(top)
 	_ambient()
 	_backbuffer()
-	frame = _shader_rect("res://game/frame.gdshader")
+	frame = _shader_rect("res://game/frame.gdshader", true)
 
 
 ## Анимации окружения: листья по ветру над всем полем, дым из труб изб. Текстуры — из genart.
@@ -325,9 +325,10 @@ func _backbuffer() -> void:
 	board.add_child(bb)
 
 
-func _shader_rect(path: String) -> ColorRect:
+func _shader_rect(path: String, wide := false) -> ColorRect:
 	var r := ColorRect.new()
-	r.size = Vector2(MAPW, MAPW)
+	r.size = Vector2(MAPW, MAPW) * (3.0 if wide else 1.0)     # wide — и за краем карты, без шва
+	r.position = Vector2(-MAPW, -MAPW) if wide else Vector2.ZERO
 	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var mat := ShaderMaterial.new()
 	mat.shader = load(path)
@@ -509,7 +510,7 @@ void fragment() {
 
 	# ===== слева под ходом: голоса навыков =====
 	ui.voices = VBoxContainer.new()
-	ui.voices.add_theme_constant_override("separation", 6)
+	ui.voices.add_theme_constant_override("separation", 4)
 	ui.voices.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(ui.voices)
 
@@ -527,24 +528,25 @@ void fragment() {
 	lh.add_theme_constant_override("separation", 0)
 	ui.left.add_child(lh)
 	ui.portrait = TextureRect.new()
-	ui.portrait.custom_minimum_size = Vector2(118, 0)
+	ui.portrait.custom_minimum_size = Vector2(76, 0)
 	ui.portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	ui.portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	ui.portrait.clip_contents = true
 	lh.add_child(ui.portrait)
 	var lm := MarginContainer.new()
 	for side_name in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
-		lm.add_theme_constant_override(side_name, 14 if side_name != "margin_left" else 16)
+		lm.add_theme_constant_override(side_name, 8 if side_name in ["margin_top", "margin_bottom"] else 12)
 	lh.add_child(lm)
 	var lv := VBoxContainer.new()
 	lv.add_theme_constant_override("separation", 2)
 	lm.add_child(lv)
 	ui.role = rich.call(lv, 0.0, true, 11)
-	ui.head = rich.call(lv, 0.0, false, 26)
-	ui.dash = rich.call(lv, 170.0, true, 12)
+	ui.head = rich.call(lv, 0.0, false, 19)
+	ui.dash = rich.call(lv, 210.0, true, 11)
 
 	# ===== справа снизу: приказ одной фразой, действия ссылками, большая кнопка =====
 	ui.mid = card.call()
+	ui.mid.get_theme_stylebox("panel").set_content_margin_all(10)
 	hud.add_child(ui.mid)
 	ui.bar = ui.mid
 	var mh := BoxContainer.new()         # на узком экране — столбцом: кнопка хода под действиями
@@ -552,7 +554,7 @@ void fragment() {
 	ui.mid.add_child(mh)
 	ui.mid_box = mh
 	var ov := VBoxContainer.new()
-	ov.add_theme_constant_override("separation", 6)
+	ov.add_theme_constant_override("separation", 3)
 	ov.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mh.add_child(ov)
 	ui.hint = rich.call(ov, 300.0, true, 12)
@@ -565,7 +567,7 @@ void fragment() {
 	ui.order_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	ui.order_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	oh.add_child(ui.order_icon)
-	ui.order = rich.call(oh, 260.0, false, 21)
+	ui.order = rich.call(oh, 260.0, false, 17)
 	ui.order.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var acts := HFlowContainer.new()
 	acts.add_theme_constant_override("h_separation", 2)
@@ -584,12 +586,12 @@ void fragment() {
 	ui.go_box = ui.mid
 	ui.go = _link(mh, "Отдать приказ", "Enter", _confirm, "Отдать приказ. Все отдают приказы тайно и одновременно; когда приказы есть у всех — ход разыгрывается разом.")
 	ui.go.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	ui.go.custom_minimum_size = Vector2(196, 58)
+	ui.go.custom_minimum_size = Vector2(168, 44)
 	var gl: Label = ui.go.get_meta("label")
 	ui.go.get_meta("key").add_theme_color_override("font_color", Color(COL.ink, 0.7))
 	ui.go.get_meta("key").get_parent().get_theme_stylebox("panel").border_color = Color(COL.ink, 0.45)
 	gl.add_theme_font_override("font", font)
-	gl.add_theme_font_size_override("font_size", 18)
+	gl.add_theme_font_size_override("font_size", 16)
 	for st_name in ["normal", "hover", "pressed", "disabled"]:
 		var gs := _box({"normal": Color("#d9b46a"), "hover": Color("#e8c47a"), "pressed": Color("#c9a35a"), "disabled": Color(1, 1, 1, 0.06)}[st_name], Color("#f3dc9c") if st_name != "disabled" else Color(COL.muted, 0.3), 10)
 		gs.set_corner_radius_all(3)
@@ -801,8 +803,8 @@ func _place_hud() -> void:
 	var mg := 8.0 if narrow else 18.0
 	ui.shade_top.position = Vector2.ZERO
 	ui.shade_top.size = Vector2(vs.x, 120)
-	ui.shade_bottom.position = Vector2(0, vs.y - 170)
-	ui.shade_bottom.size = Vector2(vs.x, 170)
+	ui.shade_bottom.position = Vector2(0, vs.y - 110)
+	ui.shade_bottom.size = Vector2(vs.x, 110)
 	ui.top.reset_size()
 	ui.top.position = Vector2(mg + 4, mg)
 	ui.sys.reset_size()
@@ -827,8 +829,8 @@ func _place_hud() -> void:
 	_link_set(ui.rules, "?" if narrow else "Правила")
 	_link_set(ui.again, "↻" if narrow else "Заново")
 	var hero_w: float = 0.0 if narrow else ui.left.get_combined_minimum_size().x
-	var w: float = vs.x - 2 * mg if narrow else minf(780.0, vs.x - hero_w - 3 * mg)
-	ui.go.custom_minimum_size = Vector2(w - 28, 48) if narrow else Vector2(196, 58)
+	var w: float = vs.x - 2 * mg if narrow else minf(720.0, vs.x - hero_w - 3 * mg)
+	ui.go.custom_minimum_size = Vector2(w - 28, 44) if narrow else Vector2(168, 44)
 	ui.hint.custom_minimum_size.x = w - 28 if narrow else w - ui.go.custom_minimum_size.x - 60
 	ui.order.custom_minimum_size.x = ui.hint.custom_minimum_size.x - 40
 	ui.mid.reset_size()
@@ -1198,11 +1200,18 @@ func _humanize(e: String) -> Dictionary:
 	if e.begins_with("обыск:"):
 		if not seeker:
 			return {text = "Искатель нашёл в стогу " + e.get_slice(" ", 1) + "!", icon = "⌕", col = COL.rust} if e.ends_with("найден") else {}
-		return {text = {"пусто": "Обыск: пусто — клетка отмечена.", "найден силок": "Обыск: найден и снят силок."}.get(e.substr(7), "Обыск: в стогу кто-то есть!"), icon = "⌕", col = COL.paper}
+		return {text = {"пусто": "Обыск: пусто — клетка отмечена.", "пусто — стог разворошён": "Обыск: пусто — стог разворошён, прятаться в нём больше нельзя.", "найден силок": "Обыск: найден и снят силок."}.get(e.substr(7), "Обыск: в стогу кто-то есть!"), icon = "⌕", col = COL.paper}
 	if e.contains("вышел из укрытия") or e.contains("хотел напасть"):
 		return {} if seeker or not mine else {text = "Вы вышли из стога." if e.contains("укрытия") else "Напасть не на кого: искатель не уязвим.", icon = "·", col = COL.muted}
 	if e.contains(" выдал "):
 		return {text = "Предательство: искатель узнал место одного из прятунов.", icon = "▲", col = COL.rust}
+	if e.contains(" выручил "):
+		return {text = e[0].to_upper() + e.substr(1) + (" — пойманный снова в игре." if seeker else " — товарищ снова с вами!"), icon = "▲", col = COL.cold if not seeker else COL.rust}
+	if e.ends_with("дрожит от холода"):
+		var mine_cold: bool = e.begins_with(viewer)
+		return {} if not (seeker or mine_cold) else {text = "Вы окоченели: идёте медленнее, дрожь слышно. Согрейтесь у огня или в стогу." if mine_cold else "Кто-то стучит зубами от холода — искатель слышит дрожь.", icon = "❄", col = COL.cold}
+	if e.contains(" ранен "):
+		return {text = ("Вы ранены: %d хода кровь оставляет след везде." % Match.WOUND) if e.begins_with(viewer) else ("Прятун ранен — ищите кровавый след." if seeker else e[0].to_upper() + e.substr(1) + "."), icon = "✚", col = COL.rust}
 	if e.begins_with("туман сходится"):
 		return {text = "Туман сходится: всё за кругом выдаёт себя и гаснет.", icon = "◎", col = COL.rust}
 	if e.begins_with("туман забрал"):
@@ -1323,14 +1332,14 @@ func _rules_text() -> String:
 	var t := ""
 	if me.role == Match.Role.SEEKER:
 		t = "[font_size=22]Вы — искатель «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [kit.name, kit.text]
-		t += "[b]Цель:[/b] первым набрать %d очков. Вам: поймали прятуна — +%d, потушили огонь — +%d. Прятунам: освятили камень — +%d, отняли у вас дух — +%d. Таймера нет: круг тумана сходится актами (вся карта → 6 → 4 → 2), о сужении предупреждают за %d хода пунктиром. За кругом ваш фонарь светит на 2 клетки меньше, а прятун виден вам, теряет силы и на второй ход пропадает в тумане (+%d вам, вернётся через %d хода без свечи). Финальный круг всегда накрывает камень — там и решится партия. Поймали всех разом — победа сразу. При равном счёте на финише играют до перевеса. «Совет хода» (V) подскажет, куда идти и почему. Зажжённый камень горит %d хода, и его огонь виден всем: успейте дойти и потушить (E). Потушенный %d хода не зажечь. Каждый освящённый камень гасит ваш фонарь на клетку, каждый потушенный огонь возвращает свет. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы стали жертвой.\n\n" % [Match.WIN_SCORE, Match.PTS.catch, Match.PTS.douse, Match.PTS.holy, Match.PTS.spirit, Match.ZONE_WARN, Match.PTS.fog, Match.RESPAWN, Match.HOLD, Match.SEAL, Match.SPIRIT]
+		t += "[b]Цель:[/b] первым набрать %d очков. Вам: поймали прятуна — +%d, потушили огонь — +%d. Прятунам: освятили камень — +%d, отняли у вас дух — +%d. Таймера нет: круг тумана сходится актами (вся карта → 6 → 4 → 2), о сужении предупреждают за %d хода пунктиром. За кругом ваш фонарь светит на 2 клетки меньше, а прятун виден вам, теряет силы и на второй ход пропадает в тумане (+%d вам, вернётся через %d хода без свечи). Финальный круг всегда накрывает камень — там и решится партия. Поймали всех разом — победа сразу. При равном счёте на финише играют до перевеса. «Совет хода» (V) подскажет, куда идти и почему. Ушедший от вас прятун ранен и оставляет кровавый след; окоченевший дрожит — слышно. Пойманные сидят в клети у вашего старта: стерегите её или гонитесь за остальными. Пустой стог после обыска разворошён — прятаться в нём больше нельзя. Зажжённый камень горит %d хода, и его огонь виден всем: успейте дойти и потушить (E). Потушенный %d хода не зажечь. Каждый освящённый камень гасит ваш фонарь на клетку, каждый потушенный огонь возвращает свет. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы стали жертвой.\n\n" % [Match.WIN_SCORE, Match.PTS.catch, Match.PTS.douse, Match.PTS.holy, Match.PTS.spirit, Match.ZONE_WARN, Match.PTS.fog, Match.RESPAWN, Match.HOLD, Match.SEAL, Match.SPIRIT]
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом: прятуны не знают, куда пойдёте вы, вы — куда они. Кликните клетку в подсвеченной зоне, затем «Сделать ход». Рывок (Q) — дальше, но тратит выносливость.\n\n"
 		t += "[b]Что вы видите:[/b] всё в свете фонаря, кроме спрятанных в стогах. [b]Круг близости[/b] вокруг вас: широкий синий — прятуны далеко, жёлтый — близко (3–5 клеток), тесный красный — рядом (1–2). Круг «рядом», а в свете никого — обыщите стог (F).\n\n"
 		t += "[b]Улики:[/b] шум обряда (кольца), тревоги капканов, вороны, следы. «Выслеживание» читает только видимый след, «Нюх» — запах по ветру. Жёлтый голос уверен и не лжёт.\n\n"
 		t += "[b]Встреча:[/b] закончите ход рядом с прятуном или пройдите вплотную — оба тайно выбираете действие, затем d20. Каждые 3 хода зона-круг сужается."
 	else:
 		t = "[font_size=22]Вы — прятун %s «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [viewer, kit.name, kit.text]
-		t += "[b]Цель:[/b] первыми набрать %d очков: освятить камень — +%d, отнять у искателя дух — +%d. Искатель получает +%d за пойманного и +%d за потушенный огонь. Таймера нет: круг тумана сходится (вся карта → 6 → 4 → 2), сужение видно за %d хода. Кто закончил ход за кругом — виден искателю и теряет 2 силы; второй ход подряд — туман забирает (+%d искателю), через %d хода вы вернётесь без свечи. Пойманные тоже возвращаются. Финальный круг всегда накрывает камень.\n\n" % [Match.WIN_SCORE, Match.PTS.holy, Match.PTS.spirit, Match.PTS.catch, Match.PTS.douse, Match.ZONE_WARN, Match.PTS.fog, Match.RESPAWN]
+		t += "[b]Цель:[/b] первыми набрать %d очков: освятить камень — +%d, отнять у искателя дух — +%d. Искатель получает +%d за пойманного и +%d за потушенный огонь. Таймера нет: круг тумана сходится (вся карта → 6 → 4 → 2), сужение видно за %d хода. Кто закончил ход за кругом — виден искателю и теряет 2 силы; второй ход подряд — туман забирает (+%d искателю), через %d хода вы вернётесь без свечи. Финальный круг всегда накрывает камень.\n\n[b]Выживание.[/b] [color=#9cb8d8]Тепло[/color]: в чистом поле оно уходит (в дождь, грозу и туман — каждый ход), в стогу возвращается, у горящего огня — быстрее всего, но огонь видят все. Окоченели — идёте медленнее, без рывка, и искатель слышит дрожь. [color=#b2553f]Рана[/color]: ушли от искателя — %d хода кровь оставляет след везде, даже в стогу. [b]Клеть[/b]: пойманного уводят в клеть у старта искателя; закончите ход рядом с ней — выручите товарища (+%d), иначе он вернётся сам через %d хода. Пустой стог после обыска разворошён — укрытий становится меньше.\n\n" % [Match.WIN_SCORE, Match.PTS.holy, Match.PTS.spirit, Match.PTS.catch, Match.PTS.douse, Match.ZONE_WARN, Match.PTS.fog, Match.WOUND, Match.PTS.rescue, Match.RESPAWN]
 		t += "[b]Свеча:[/b] без неё обряд не начать. Свечи спрятаны в тайниках — стогах, буреломе, под кронами. Встаньте туда и «Искать свечу» (G). «Чутьё» подсказывает, где пахнет воском; пустые тайники отмечаются. Пойманный роняет свечу.\n\n"
 		t += "[b]Обряд:[/b] со свечой у камня — «Обряд» (E). Камень загорится и будет гореть %d хода: огонь виден искателю сквозь туман, и он может его потушить. Догорел — камень освящён навсегда. Отвлекайте искателя от горящих камней.\n\n" % Match.HOLD
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом. Искатель не знает, куда вы пойдёте, — но и вы не знаете, куда он.\n\n"
@@ -1544,6 +1553,8 @@ func _update_light() -> void:
 	mat.set_shader_parameter("wind", Vector2(v.wind).angle())
 	mat.set_shader_parameter("fog_a", tl.fog_a * (1.8 if v.weather == "туман" else 1.0))
 	frame.material.set_shader_parameter("map_size", Vector2(MAPW, MAPW))
+	frame.material.set_shader_parameter("pad", float(MAPW))
+	mat.set_shader_parameter("pad", float(MAPW))
 	var lm: ShaderMaterial = lamp.material
 	lm.set_shader_parameter("map_size", Vector2(MAPW, MAPW))
 	lm.set_shader_parameter("unit", UNIT)
@@ -1594,12 +1605,13 @@ func _update_ui() -> void:
 		d = "[color=#9a9078]Вы — душа. Кликните клетку — живые увидят знак.[/color]"
 	else:
 		var bc: Color = BAND_COL.get(v.band, COL.muted)
-		var row := func(k: String, val: String) -> String: return "[cell][color=#9a9078]%s[/color][/cell][cell][right]%s[/right][/cell]" % [k, val]
-		d += "[table=2]"
+		var row := func(k: String, val: String) -> String: return "[cell][color=#9a9078]%s[/color] [/cell][cell]%s   [/cell]" % [k, val]
+		d += "[table=4]"
 		if seeker:
 			d += row.call("Дух", "[color=#e0603a]%d[/color] / %d" % [me.spirit, v.spirit_max])
 		else:
-			d += row.call("Свеча", "[color=#f6d06a]есть ×%d[/color]" % me.relic if me.relic > 0 else "нет")
+			d += row.call("Свеча", "[color=#f6d06a]×%d[/color]" % me.relic if me.relic > 0 else "нет")
+			d += row.call("Тепло", "[color=#%s]%d[/color] / %d" % ["e0603a" if me.warmth <= 2 else "f3d9a0", me.warmth, Match.WARMTH])
 		d += row.call("Силы", "%d / %d" % [me.stamina, v.stamina_max])
 		d += row.call("Прятун" if seeker else "Искатель", "[color=#%s]%s[/color]" % [bc.to_html(false), {"далеко": "далеко", "близко": "близко", "рядом": "РЯДОМ"}[v.band]])
 		d += "[/table]"
@@ -1610,6 +1622,10 @@ func _update_ui() -> void:
 			fx += _chip("в силке · %d" % me.snared, COL.rust)
 		if me.hidden:
 			fx += _chip("спрятан", COL.cold)
+		if not seeker and me.warmth <= 0:
+			fx += _chip("окоченел: медленнее, дрожит — слышно", COL.rust)
+		if not seeker and me.wound > 0:
+			fx += _chip("ранен · %d: кровь оставляет след" % me.wound, COL.rust)
 		if me.cloak_turns > 0:
 			fx += _chip("плащ · %d" % me.cloak_turns, COL.cold)
 		if me.oil_round == v.round and seeker:
@@ -1683,7 +1699,7 @@ func _update_ui() -> void:
 		_link_set(b, ACTS[k].name + cnt, COL.ochre.lightened(0.25) if action == k else COL.paper)
 		b.tooltip_text = (ACTS[k].text % (Match.TASK_WORK if k == "ritual" else Match.SEAL) if "%d" in ACTS[k].text else ACTS[k].text) + ("" if reason == "" else "\n\nСейчас нельзя: " + reason)
 	ui.acts.move.visible = false             # идти — по клику на клетку; ссылка не нужна
-	_link_set(ui.go, "Дальше" if me.caught else ("Отдать приказ" if my_turn or not alive else "Ждём остальных…"), COL.ink if (my_turn or me.caught) else COL.muted)
+	_link_set(ui.go, "Дальше" if me.caught else ("Отдать приказ" if my_turn or not alive else "Ждём…"), COL.ink if (my_turn or me.caught) else COL.muted)
 	ui.go.disabled = m.phase == Match.Phase.OVER or (alive and not my_turn)
 	ui.sprint.visible = alive
 	ui.sprint.disabled = not my_turn or me.stamina < Match.SPRINT_COST or me.snared > 0
@@ -1712,11 +1728,11 @@ func _update_ui() -> void:
 		ch.queue_free()
 	var said := {}
 	for vo in v.voices:
-		if said.has(vo.text) or said.size() >= 3:     # одна и та же улика — один раз
+		if said.has(vo.text) or said.size() >= 2:     # одна и та же улика — один раз
 			continue
 		said[vo.text] = true
 		var pc := PanelContainer.new()
-		var st := _box(Color(0.075, 0.07, 0.055, 0.8), COL.ochre if vo.sure else Color(COL.muted, 0.35), 10)
+		var st := _box(Color(0.075, 0.07, 0.055, 0.72), COL.ochre if vo.sure else Color(COL.muted, 0.35), 6)
 		st.set_corner_radius_all(3)
 		st.set_border_width_all(0)
 		st.border_width_left = 2
@@ -1725,10 +1741,10 @@ func _update_ui() -> void:
 		r.bbcode_enabled = true
 		r.fit_content = true
 		r.scroll_active = false
-		r.custom_minimum_size.x = 240
+		r.custom_minimum_size.x = 210
 		r.add_theme_font_override("normal_font", font_ui)
-		r.add_theme_font_size_override("normal_font_size", 12)
-		r.text = "[font_size=10][color=#%s]%s[/color][/font_size]\n[color=%s]%s[/color]" % [("d9a64a" if vo.sure else "9a9078"), vo.skill.to_upper(), "#f3d9a0" if vo.sure else "#cfc5aa", vo.text]
+		r.add_theme_font_size_override("normal_font_size", 11)
+		r.text = "[font_size=9][color=#%s]%s[/color][/font_size]  [color=%s]%s[/color]" % [("d9a64a" if vo.sure else "9a9078"), vo.skill.to_upper(), "#f3d9a0" if vo.sure else "#cfc5aa", vo.text]
 		pc.mouse_filter = Control.MOUSE_FILTER_IGNORE     # голоса не мешают кликать по клеткам под ними
 		r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		pc.add_child(r)
@@ -1772,7 +1788,7 @@ func _hint(v: Dictionary, my_turn: bool) -> String:
 		elif v.band == "рядом" and not v.others.any(func(o): return o.role == Match.Role.HIDER and not o.caught):
 			lead = "Круг «рядом», а в свете никого — обыщите стог (F). "
 		var tip := ("[color=#e8c878]Совет (V): %s.[/color] " % advice.why) if advice.has("why") else ""
-		t = lead + tip + "Или кликните клетку сами. Улики: шум, тревоги ▲, вороны, следы."
+		t = lead + (tip if tip != "" else "Кликните клетку, куда идти.")
 	else:
 		var stone: bool = v.tasks.any(func(x): return x.pos == me.pos and not x.done and not x.holy)
 		var wax: Array = v.voices.filter(func(x): return x.skill == "Чутьё")
@@ -2114,14 +2130,10 @@ func _h(a: int, b: int) -> float:
 
 func _draw_board() -> void:
 	if tex.has("map"):
-		# за краем поля — та же местность зеркально и в темноте: экран не пустеет, когда герой у края
+		# за краем поля — та же местность зеркально; туман и тьма слоёв продолжаются поверх, шва нет
 		board.texture_repeat = CanvasItem.TEXTURE_REPEAT_MIRROR
 		var tw := float(tex.map.get_width())
-		board.draw_texture_rect_region(tex.map, Rect2(-MAPW, -MAPW, MAPW * 3, MAPW * 3), Rect2(-tw, -tw, tw * 3, tw * 3), Color(0.22, 0.23, 0.22))
-		for r in [Rect2(-MAPW, -MAPW, MAPW * 3, MAPW), Rect2(-MAPW, MAPW, MAPW * 3, MAPW), Rect2(-MAPW, 0, MAPW, MAPW), Rect2(MAPW, 0, MAPW, MAPW)]:
-			board.draw_rect(r, Color(COL.ink, 0.35))
-		for i in 6:                                   # мягкая кромка: темнота нарастает от края поля
-			board.draw_rect(Rect2(-i * C * 0.12, -i * C * 0.12, MAPW + i * C * 0.24, MAPW + i * C * 0.24), Color(COL.ink, 0.1), false, C * 0.12)
+		board.draw_texture_rect_region(tex.map, Rect2(-MAPW, -MAPW, MAPW * 3, MAPW * 3), Rect2(-tw, -tw, tw * 3, tw * 3))
 		board.draw_texture_rect(tex.map, Rect2(0, 0, MAPW, MAPW), false)
 	else:
 		_draw_flat_map()
@@ -2483,6 +2495,23 @@ func _draw_top() -> void:
 		_sprite(t, "decoy", p, 0.0, Color.WHITE, 0.7)
 	for p in v.snares:                     # силок из genart
 		_sprite(t, "snare", p, 0.0, Color.WHITE, 0.7)
+	for c in v.ruined:                     # разворошённый стог: сено разбросано, укрытия нет
+		var o := Vector2(c) * C
+		t.draw_circle(o + Vector2(C, C) / 2, C * 0.42, Color(COL.ink, 0.45))
+		for k in 14:
+			var a := _h(c.x * 31 + k, c.y) * TAU
+			var p0 := o + Vector2(C, C) / 2 + Vector2(_h(k, c.x) - 0.5, _h(c.y, k) - 0.5) * C * 0.9
+			t.draw_line(p0, p0 + Vector2.from_angle(a) * C * 0.22, Color("#c9a65a", 0.85), 2.0, true)
+	if v.cage.x >= 0:                      # клеть у старта искателя: пойманные ждут, товарищ рядом — выручит
+		var o: Vector2 = Vector2(v.cage) * C + Vector2(C * 0.12, C * 0.12)
+		var sz := C * 0.76
+		t.draw_rect(Rect2(o, Vector2(sz, sz)), Color(COL.ink, 0.35))
+		for k in 5:
+			var x := o.x + sz * k / 4.0
+			t.draw_line(Vector2(x, o.y), Vector2(x, o.y + sz), Color("#8a6a42"), 3.0, true)
+		t.draw_rect(Rect2(o, Vector2(sz, sz)), Color("#a8844e"), false, 2.5)
+		var who: String = ", ".join(v.caged) if not v.caged.is_empty() else "клеть"
+		t.draw_string(font_ui, o + Vector2(-20, sz + 14), who, HORIZONTAL_ALIGNMENT_CENTER, sz + 40, 12, Color(COL.cold if not v.caged.is_empty() else COL.muted, 0.95))
 	for x in v.searched:                   # пустой обыск: пунктир и номер хода
 		var r := Rect2(Vector2(x.pos) * C + Vector2(5, 5), Vector2(C - 10, C - 10))
 		t.draw_rect(r, Color(COL.paper, 0.35), false, 1.0)

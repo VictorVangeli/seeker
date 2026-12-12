@@ -17,10 +17,14 @@ const TRACK_MAX_AGE := 3
 const TRACK_SIGHT := 2
 const MAX_TURNS := 40      # предохранитель: партия кончается счётом, а не таймером; на 40-м ходу побеждает больший счёт, ничья — искателю
 const WIN_SCORE := 12      # гонка очков: первый набравший 12 побеждает (бот против бота ~50 % при HOLD 6)
-const PTS := {catch = 3, douse = 4, holy = 3, spirit = 1, fog = 1}   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
+const PTS := {catch = 3, douse = 4, holy = 4, spirit = 1, fog = 1, rescue = 1}   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
 const ROUND_LEN := 3
 const ZONE_PLAN := [[1, 99], [8, 6], [14, 4], [20, 2]]   # акты: с какого хода круг тумана какого радиуса (карта 16×16)
-const RESPAWN := 2         # пойманный прятун через столько ходов возвращается из тумана у края круга — без свечи
+const WARMTH := 8          # тепло прятуна: в чистом поле −1 за ход в дождь, грозу, туман (в сухую — раз в 3 хода), в стогу +1, у огня +2
+const COLD_EVERY := 3      # в сухую погоду поле студит раз в столько ходов
+const FIRE_WARM := 2       # огонь греет в этом радиусе — и виден всем: тепло стоит риска
+const WOUND := 3           # ушёл от искателя — ранен столько ходов: кровь оставляет след везде, даже в стогу
+const RESPAWN := 4         # пойманный прятун через столько ходов возвращается из тумана у края круга — без свечи
 const ZONE_WARN := 3       # сужение объявляют за столько ходов: на карте виден будущий круг
 const RELOCATE := 1
 const TASKS_TO_WIN := 3     # столько камней нужно освятить
@@ -83,6 +87,8 @@ var explored := {}          # роль -> {клетка: true} — развед�
 var relics: Array = []      # тайники со свечами {pos}
 var dug: Array = []         # пустые поиски прятунов {pos, turn}
 var kennels: Array = []     # будки с собаками
+var cage := Vector2i(-1, -1) # клеть у старта искателя: туда уводят пойманных, товарищ рядом — выручил
+var ruined: Array = []      # разворошённые искателем стога — спрятаться в них больше нельзя
 var barks: Array = []       # {pos, turn, role} — кто разбудил собаку
 var flash := 0              # ход, в который молния осветила всё
 var live := {}              # id игроков-людей: встреча ждёт их выбора (Phase.ENCOUNTER)
@@ -132,7 +138,10 @@ func add_player(id: String, role: int, pos: Vector2i, stats := {}) -> void:
 		speed_bonus = r.get("speed", 0), track_life = TRACK_MAX_AGE + r.get("track_life", 0),
 		decoy_reach = 3 + r.get("decoy_reach", 0), cloak_turns = 0, relocate = false,
 		perk_choices = [],
+		warmth = WARMTH, wound = 0, fog = 0, caught_turn = 0,
 	}
+	if role == Role.SEEKER and cage.x < 0:
+		cage = pos
 
 
 func set_tasks(cells: Array) -> void:
@@ -281,8 +290,8 @@ func base_speed(p: Dictionary) -> int:
 func speed(p: Dictionary, sprint := false) -> int:
 	if p.snared > 0:
 		return 0
-	var s := base_speed(p) + (SPRINT if sprint else 0)
-	return maxi(1, s / 2) if p.stunned > 0 else s
+	var s := base_speed(p) + (SPRINT if sprint else 0) - (1 if p.role == Role.HIDER and p.warmth <= 0 else 0)
+	return maxi(1, s / 2) if p.stunned > 0 else maxi(1, s)
 
 
 func vulnerable(s: Dictionary) -> bool:
@@ -334,6 +343,8 @@ func _validate(p: Dictionary, o: Dictionary) -> String:
 	var sprint: bool = o.get("sprint", false)
 	if sprint and p.stamina < SPRINT_COST:
 		return "нет сил на рывок"
+	if sprint and p.role == Role.HIDER and p.warmth <= 0:
+		return "окоченели — не до рывка: согрейтесь у огня или в стогу"
 	var sp := speed(p, sprint)
 	if o.get("use", "") == "herb" and has.call("herb") and p.stunned > 0:
 		sp = base_speed(p) + (SPRINT if sprint else 0)
@@ -531,6 +542,7 @@ func _encounter(s: Dictionary, h: Dictionary, e: Dictionary) -> void:
 			s.coins += 3
 		"stunned":
 			s.stunned = 2
+			h.wound = maxi(h.wound, 2)       # драка не проходит даром и победителю
 			h.points += 2
 			if was_vulnerable and s.get("spirit_turn", 0) != turn:
 				s.spirit_turn = turn       # не больше одной потери духа за ход
@@ -543,6 +555,8 @@ func _encounter(s: Dictionary, h: Dictionary, e: Dictionary) -> void:
 					return
 			_step_away(h, s)
 		"escaped":
+			h.wound = WOUND
+			events.append("%s ранен — кровь выдаст его след" % h.id)
 			_step_away(h, s)
 
 
@@ -612,9 +626,11 @@ func _resolve_hiders() -> void:
 		if h.cloak_turns > 0:
 			h.cloak_turns -= 1
 		else:
-			for c in route.slice(1):    # в укрытии следов нет; в дождь живут 2 хода
-				if grid.get_cell(c) != Grid.Cell.COVER and grid.get_cell(c) != Grid.Cell.FORD:
+			for c in route.slice(1):    # в укрытии следов нет; в дождь живут 2 хода; кровь раненого — везде
+				if h.wound > 0 or (grid.get_cell(c) != Grid.Cell.COVER and grid.get_cell(c) != Grid.Cell.FORD):
 					tracks.append({pos = c, turn = turn + 1, owner = h.id, life = mini(h.track_life, 2) if weather == "дождь" else h.track_life})
+			if h.wound > 0 and route.size() == 1:
+				tracks.append({pos = h.pos, turn = turn + 1, owner = h.id, life = 2})     # кровь натекает и на месте
 		h.pos = route[-1]
 		h.hidden = o.get("hide", false) and grid.get_cell(h.pos) == Grid.Cell.HIDE
 		if route.size() > 1 and was_hidden:
@@ -764,7 +780,12 @@ func _resolve_seekers() -> void:
 					events.append("обыск: найден силок")
 			if not found:
 				searched.append({pos = o.search, turn = turn, owner = s.id})
-				events.append("обыск: пусто")
+				if grid.get_cell(o.search) == Grid.Cell.HIDE and not relics.any(func(x): return x.pos == o.search):
+					grid.set_cell(o.search, Grid.Cell.OPEN)     # пустой стог разворошён: в нём больше не спрятаться
+					ruined.append(o.search)
+					events.append("обыск: пусто — стог разворошён")
+				else:
+					events.append("обыск: пусто")
 		for h in _active(Role.HIDER):
 			if Grid.dist(h.pos, s.pos) <= 1 and not h.hidden:
 				_queue_encounter(s, h, false, false, h.ambushed)
@@ -783,6 +804,9 @@ func _end_turn() -> void:
 	tracks = tracks.filter(func(t): return turn - t.turn < t.life)
 	for h in _active(Role.HIDER):
 		h.points += 1
+		_warmth(h)
+		if h.wound > 0:
+			h.wound -= 1
 		if zone_active() and not in_zone(h.pos):      # туман: виден всем, теряет силы, на второй ход пропадает
 			h.fog = h.get("fog", 0) + 1
 			h.hidden = false
@@ -817,12 +841,46 @@ func _end_turn() -> void:
 		phase = Phase.ORDERS
 		if zone_radius() != zone_radius(turn - 1):
 			events.append("туман сходится: круг %d" % zone_radius())
+		_rescue()
 		_respawn()
 		if weather == "гроза" and rng.randf() < 0.3:
 			flash = turn
 			events.append("молния осветила всю округу")
 		if current_round() != was:
 			_new_round()
+
+
+## Тепло: огонь греет (и выдаёт), стог укрывает, чистое поле студит. Окоченевший медленнее, без рывка и дрожит — слышно.
+func _warmth(h: Dictionary) -> void:
+	var wet := weather in ["дождь", "гроза", "туман"]
+	var cell := grid.get_cell(h.pos)
+	if tasks.any(func(t): return t.done and Grid.dist(t.pos, h.pos) <= FIRE_WARM):
+		h.warmth = mini(WARMTH, h.warmth + 2)
+	elif h.hidden:
+		h.warmth = mini(WARMTH, h.warmth + 1)
+	elif cell != Grid.Cell.COVER and cell != Grid.Cell.RISKY:
+		h.warmth = maxi(0, h.warmth - (1 if wet or turn % COLD_EVERY == 0 else 0))     # в сухую погоду мёрзнет реже
+	if h.warmth <= 0:
+		noises.append({pos = h.pos, turn = turn + 1})
+		events.append("%s дрожит от холода" % h.id)
+
+
+## Выручалочка: пойманный сидит в клети у старта искателя; товарищ закончил ход рядом с клетью — выручил.
+func _rescue() -> void:
+	for h in players.values():
+		if h.role != Role.HIDER or not h.caught or h.caught_turn >= turn:
+			continue
+		var by: Array = _active(Role.HIDER).filter(func(q): return Grid.dist(q.pos, cage) <= 1 and q.stunned <= 0)
+		if by.is_empty():
+			continue
+		h.caught = false
+		h.pos = by[0].pos
+		h.fog = 0
+		h.hidden = false
+		h.stamina = STAMINA
+		h.warmth = WARMTH / 2
+		score[Role.HIDER] += PTS.rescue
+		events.append("%s выручил %s из клети" % [by[0].id, h.id])
 
 
 ## Пойманные прятуны возвращаются: в круге, как можно дальше от искателей. Игра идёт до счёта, а не до последнего прятуна.
@@ -849,6 +907,7 @@ func _respawn() -> void:
 		h.fog = 0
 		h.hidden = false
 		h.stamina = STAMINA
+		h.warmth = WARMTH / 2
 		events.append("%s вернулся из тумана" % h.id)
 
 
@@ -1012,6 +1071,7 @@ func view_for(id: String) -> Dictionary:
 	var v := {
 		turn = turn, phase = phase, round = current_round(), time = time_of_day, mode = mode, weather = weather,
 		wind = wind, wind_name = WIND_NAMES[wind],
+		cage = cage, ruined = ruined.duplicate(), caged = players.values().filter(func(q): return q.role == Role.HIDER and q.caught).map(func(q): return q.id),
 		zone = {center = zone_center, radius = zone_radius(), next = zone_next().get("radius", zone_radius()), shrink_in = zone_next().get("turn", turn) - turn},
 		me = me.duplicate(true), others = [], tracks = [], traps = [], snares = [], alarms = [], noises = [],
 		signals = [], decoys = [], crows = crows.filter(func(c): return c.turn == turn).map(func(c): return c.pos),

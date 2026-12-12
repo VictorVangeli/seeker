@@ -78,7 +78,10 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 				if Grid.dist(c, o.pos) == 1:
 					return {move = c, attack = true, on_found = "fight"}
 	var danger: bool = not threats.is_empty() and Grid.dist(threats[0], me.pos) <= 3
-	var sprint: bool = danger and me.stamina >= Match.SPRINT_COST + Match.FLEE_COST
+	var cold: bool = me.warmth <= 2
+	var fires: Array = v.tasks.filter(func(t): return t.done).map(func(t): return t.pos)
+	var caged: bool = not v.caged.is_empty() and Grid.dist(me.pos, v.cage) <= 8 and seekers.all(func(o): return Grid.dist(o.pos, v.cage) > 3)
+	var sprint: bool = danger and me.warmth > 0 and me.stamina >= Match.SPRINT_COST + Match.FLEE_COST
 	var best: Vector2i = me.pos
 	var best_score := -INF
 	for c in m.grid.reach(me.pos, m.speed(me, sprint)):
@@ -91,8 +94,15 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 				score += 6.0 / (1 + Grid.dist(c, t))
 			if open_tasks.has(c):
 				score += 4.0
-		if cell == Grid.Cell.HIDE and (v.band == "рядом" or danger):
+		if cell == Grid.Cell.HIDE and (v.band == "рядом" or danger or cold):
 			score += 5.0
+		if cold:                               # мёрзнет — к огню (греет, но виден всем) или в укрытие
+			for f in fires:
+				score += 8.0 / (1 + Grid.dist(c, f))
+			if cell == Grid.Cell.COVER or cell == Grid.Cell.RISKY:
+				score += 2.0
+		if caged and not danger:               # товарищ в клети, а искатель далеко — выручить
+			score += 9.0 / (1 + Grid.dist(c, v.cage))
 		if cell == Grid.Cell.COVER:
 			score += 1.0
 		if not _zone_ok(v, c):                 # туман забирает — в круг, и чем дальше снаружи, тем сильнее
@@ -108,9 +118,9 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 		order.ritual = true
 		return order
 	order.move = best
-	if sprint and m.grid.path(me.pos, best, m.speed(me)).is_empty():
+	if sprint and me.warmth > 0 and m.grid.path(me.pos, best, m.speed(me)).is_empty():
 		order.sprint = true
-	if m.grid.get_cell(best) == Grid.Cell.HIDE and (v.band != "далеко" or danger):
+	if m.grid.get_cell(best) == Grid.Cell.HIDE and (v.band != "далеко" or danger or cold):
 		order.hide = true
 	if me.items.snare > 0 and not threats.is_empty() and Grid.dist(threats[0], best) <= 4:
 		var toward := best + Match.direction(best, threats[0])

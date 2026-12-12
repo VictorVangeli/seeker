@@ -25,7 +25,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -877,3 +877,53 @@ func t_terrain() -> void:
 			lit = g.view_for("S").others.size() == 1 and g.view_for("H").others.size() == 1
 			break
 	ok(lit, "гроза: молния на ход показывает всех всем")
+
+
+func t_survival() -> void:
+	# озноб: в чистом поле тепло уходит, у огня возвращается
+	var m := new_match()
+	m.players.H.pos = Vector2i(10, 10)
+	m.grid.set_cell(Vector2i(10, 10), Grid.Cell.OPEN)
+	m.players.H.warmth = 1
+	m.weather = "дождь"                 # в сырость мёрзнут каждый ход
+	pass_turn(m)
+	ok(m.players.H.warmth == 0 and m.events.any(func(e): return e.contains("дрожит")), "в поле тепло уходит; окоченевший дрожит — слышно")
+	ok(m.speed(m.players.H) == m.base_speed(m.players.H) - 1, "окоченевший медленнее")
+	ok(m._validate(m.players.H, {move = m.players.H.pos, sprint = true}) != "", "окоченевшему не до рывка")
+	m.set_tasks([Vector2i(11, 10)])
+	m.tasks[0].done = true
+	m.tasks[0].lit = m.turn
+	pass_turn(m)
+	ok(m.players.H.warmth == 2, "у огня согрелся (+2)")
+	# рана: ушёл от искателя — кровь оставляет след и в укрытии
+	var w := new_match()
+	w.players.H.wound = 2
+	w.grid.set_cell(Vector2i(10, 10), Grid.Cell.COVER)
+	w.players.H.pos = Vector2i(10, 10)
+	var before: int = w.tracks.size()
+	pass_turn(w)
+	ok(w.tracks.size() > before, "раненый оставляет след даже стоя в укрытии")
+	# выручалочка
+	var r := new_match()
+	r.add_player("H2", Match.Role.HIDER, Vector2i(9, 9))
+	r.players.H.caught = true
+	r.players.H.caught_turn = r.turn
+	r.players.S.pos = Vector2i(11, 0)
+	r.players.H2.pos = r.cage + Vector2i(1, 0)
+	var hs: int = r.score[Match.Role.HIDER]
+	r.submit("H2", {move = r.players.H2.pos})
+	r.submit("S", {})
+	ok(not r.players.H.caught and r.score[Match.Role.HIDER] == hs + Match.PTS.rescue, "товарищ у клети выручил пойманного (+%d)" % Match.PTS.rescue)
+	var q := new_match()
+	q.add_player("H2", Match.Role.HIDER, Vector2i(9, 9))
+	q.players.H.caught = true
+	q.players.H.caught_turn = q.turn
+	q.submit("H2", {})
+	q.submit("S", {})
+	ok(q.players.H.caught, "…а без товарища у клети остаётся пойманным (контроль)")
+	# разворошённый стог
+	var g := new_match()
+	g.grid.set_cell(Vector2i(1, 0), Grid.Cell.HIDE)
+	g.submit("H", {})
+	g.submit("S", {move = Vector2i(0, 0), search = Vector2i(1, 0)})
+	ok(g.grid.get_cell(Vector2i(1, 0)) == Grid.Cell.OPEN and g.ruined.has(Vector2i(1, 0)), "пустой стог после обыска разворошён — больше не укрытие")

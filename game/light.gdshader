@@ -7,6 +7,7 @@ shader_type canvas_item;
 
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
 uniform vec2 map_size = vec2(648.0, 648.0);
+uniform float pad = 0.0;      // слой шире карты на pad с каждой стороны: туман и тьма продолжаются за краем
 uniform float unit = 1.35;
 uniform vec2 center_px = vec2(0.0);
 uniform vec2 lantern_px = vec2(0.0);
@@ -58,7 +59,7 @@ float fog(vec2 u) {
 
 void fragment() {
 	vec3 c = textureLod(screen_tex, SCREEN_UV, 0.0).rgb;
-	vec2 mp = UV * map_size;
+	vec2 mp = UV * (map_size + 2.0 * pad) - pad;
 	float R = ring_r;
 
 	c = mix(c, fog_col, clamp(fog(mp / unit), 0.0, 1.0));
