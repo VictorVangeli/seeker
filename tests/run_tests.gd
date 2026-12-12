@@ -26,7 +26,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, echo = t_echo, world = t_world, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, echo = t_echo, world = t_world, pair = t_pair, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -1049,3 +1049,32 @@ func t_world() -> void:
 	pass_turn(w)
 	pass_turn(w)
 	ok(w.time_of_day == "night" and w.events.any(func(e): return e.begins_with("стемнело")), "стемнело в назначенный ход")
+
+
+## Развилка глазами искателя: оба порядка тушения сравнены; шанс — с частичным успехом; метка союзника снимается, если свернул.
+func t_pair() -> void:
+	ok(is_equal_approx(Match.works_chance(0, 10), 0.75) and is_equal_approx(Match.chance(0, 10), 0.55), "тушение на бегу: погаснет 75%, чисто 55%")
+	for wide in [true, false]:
+		var m := new_match()
+		var a := Vector2i(3, 5)
+		var b := Vector2i(10, 5)
+		m.set_tasks([a, b])
+		m.players.S.pos = Vector2i(6, 5)          # между огнями: до каждого успеть можно
+		var t_a := m.eta(m.players.S, a)
+		var t_b := m.eta(m.players.S, b)
+		for i in 2:
+			m.tasks[i].done = true
+		m.tasks[0].lit = m.turn - Match.HOLD + (Match.HOLD - 1 if wide else t_a)
+		m.tasks[1].lit = m.turn - Match.HOLD + (Match.HOLD if wide else t_b)
+		var vt: Array = m.view_for("S").tasks
+		var pa: String = vt.filter(func(t): return t.pos == a)[0].get("plan", "")
+		ok(pa == ("first" if wide else "one"), "%s: план у ближнего огня «%s» (до А %d, до Б %d)" % ["успевает к обоим" if wide else "развилка", pa, t_a, t_b])
+	var k := new_match()
+	k.set_tasks([Vector2i(8, 8)])
+	k.players.H.relic = 1
+	k.submit("S", {})
+	k.submit("H", {move = k.players.H.pos, intent = Vector2i(8, 8)})
+	ok(k.intents.has("H"), "метка «зажгу здесь» поставлена")
+	k.submit("S", {})
+	k.submit("H", {move = k.players.H.pos})
+	ok(not k.intents.has("H"), "свернул — метка снята")

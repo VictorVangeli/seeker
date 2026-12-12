@@ -19,7 +19,7 @@ const MAX_TURNS := 200     # только предохранитель от ве
 const ENDGAME := 38        # с этого хода туман дожимает круг на 1 каждые ENDGAME_STEP хода — до одной клетки, огни не спасают
 const ENDGAME_STEP := 3
 const ZONE_GROW := 3       # каждый горящий и освящённый камень расширяет круг на 1 и тянет его к себе — не больше чем на столько
-const WIN_SCORE := 16      # гонка очков: первый набравший побеждает; 16 — партия ~30+ ходов
+const WIN_SCORE := 15      # гонка очков: первый набравший побеждает; 15 — три освящения сами решают партию
 const PTS := {catch = 3, douse = 4, holy = 5, spirit = 1, fog = 1, rescue = 1, broken = 2}
 const BROKEN := 3          # сломленный искатель столько ходов оглушён у клети   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
 const ROUND_LEN := 3
@@ -727,8 +727,8 @@ func _resolve_hiders() -> void:
 				events.append("%s нашёл свечу" % h.id)
 		if o.has("intent") and h.relic > 0:
 			intents[h.id] = {pos = o.intent, turn = turn}
-		elif intents.has(h.id) and (h.relic <= 0 or turn - intents[h.id].turn > 3):
-			intents.erase(h.id)
+		else:
+			intents.erase(h.id)          # свернул с пути — метка снимается сразу
 		if o.has("snare"):
 			h.items.snare -= 1
 			snares.append({pos = o.snare, owner = h.id})
@@ -991,9 +991,38 @@ static func mode_info(act: String, mode: String) -> Dictionary:
 	return MODES[act][0] if MODES.has(act) else {}
 
 
+## Развилка глазами искателя: два самых срочных огня, оба порядка тушения (А→Б и Б→А).
+## plan у огня: first — начать с него, успеете к обоим; after — сначала другой; one — к обоим не успеть.
+func _pair_plan(me: Dictionary, vt: Array) -> void:
+	var fires: Array = vt.filter(func(t): return t.done)
+	fires.sort_custom(func(a, b): return a.burn < b.burn)
+	if fires.size() < 2:
+		return
+	var a: Dictionary = fires[0]
+	var b: Dictionary = fires[1]
+	var walker := me.duplicate()
+	walker.snared = 0
+	walker.stunned = 0
+	walker.pos = a.pos
+	var ab: bool = a.eta <= a.burn and a.eta + eta(walker, b.pos) <= b.burn
+	walker.pos = b.pos
+	var ba: bool = b.eta <= b.burn and b.eta + eta(walker, a.pos) <= a.burn
+	if not ab and not ba and (a.eta > a.burn or b.eta > b.burn):
+		return                     # к одному из них и так не успеть — это не развилка, подпись «не успеть» скажет сама
+	a.plan = "first" if ab else ("after" if ba else "one")
+	b.plan = "first" if ba and not ab else ("after" if ab else "one")
+	a.other = b.pos
+	b.other = a.pos
+
+
 ## Бонус к броску: параметр героя; раненый и окоченевший — хуже.
 func roll_bonus(p: Dictionary, stat: String) -> int:
 	return Combat.mod(p.get(stat, 10)) - (1 if p.get("wound", 0) > 0 else 0) - (2 if p.role == Role.HIDER and p.warmth <= 0 else 0)
+
+
+## Действие удаётся и при частичном успехе (тушение — с потерей сил, обыск — без внезапности, выручка — шумно): шанс, 0..1.
+static func works_chance(bonus: int, dc: int) -> float:
+	return chance(bonus, dc - 4)
 
 
 ## Шанс хотя бы успеха, 0..1.
@@ -1271,7 +1300,7 @@ func view_for(id: String) -> Dictionary:
 		dug = dug.map(func(x): return x.pos) if me.role == Role.HIDER else [],
 		scent = _scent(me),
 		shift = shifts.filter(func(x): return x.turn > turn and x.turn - turn <= SHIFT_WARN and (x.kind == "night" and time_of_day != "night" or x.kind == "weather" and flags.weather and x.value != weather)).map(func(x): return {in_turns = x.turn - turn, text = ("стемнеет" if x.kind == "night" else "погода: " + x.value)}),
-		intents = intents.keys().filter(func(k): return me.role == Role.HIDER and k != id and players.has(k) and not players[k].caught and tasks.any(func(t): return t.pos == intents[k].pos and not t.done and not t.holy)).map(func(k): return {id = k, pos = intents[k].pos}),
+		intents = intents.keys().filter(func(k): return me.role == Role.HIDER and k != id and players.has(k) and not players[k].caught and tasks.any(func(t): return t.pos == intents[k].pos and not t.done and not t.holy)).map(func(k): return {id = k, pos = intents[k].pos, eta = eta(players[k], intents[k].pos)}),
 		barks = barks.filter(func(b): return b.turn >= turn - 1 and b.role != me.role).map(func(b): return b.pos),
 		flash = flash == turn, kennels = kennels.duplicate(),
 		tasks_done = tasks_done, tasks_to_win = TASKS_TO_WIN,
@@ -1313,4 +1342,6 @@ func view_for(id: String) -> Dictionary:
 		for p in players.values():
 			if p.id != id and not v.others.any(func(o): return o.id == p.id):
 				v.others.append({id = p.id, role = p.role, pos = p.pos, caught = p.caught, vulnerable = vulnerable(p) if p.role == Role.SEEKER else false})
+	if me.role == Role.SEEKER and not me.caught:
+		_pair_plan(me, v.tasks)
 	return v
