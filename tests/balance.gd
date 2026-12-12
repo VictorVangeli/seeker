@@ -16,7 +16,7 @@ func _init() -> void:
 	if args.size() > 2:                 # третий аргумент — только карта K из пула
 		Game.build_match(1)
 		Game.MAPS = [Game.MAPS[int(args[2])]]
-	var st := {reasons = {}, seeker_wins = 0, task_wins = 0, victim_wins = 0, encounters = 0, caught = 0, stunned = 0, escaped = 0,
+	var st := {reasons = {}, seeker_wins = 0, task_wins = 0, victim_wins = 0, encounters = 0, caught = 0, torn = 0, stunned = 0, escaped = 0,
 		by_hider = 0, spirit_lost = 0, searches = 0, search_hits = 0, snared = 0, sprints = 0, zero_enc = 0,
 		turns = 0, seen_turns = 0, seeker_turns = 0, band = {"рядом": 0, "близко": 0, "далеко": 0}, tasks = 0, items_bought = 0, fires = 0, fires_ok = 0, capped = 0, lens = [], rolls = {}, rescues = 0, frozen = 0, fog = 0, fog_warn = 0, doused = 0, forks = 0, douse_wins = 0}
 	var by_w := {}
@@ -75,6 +75,8 @@ func _init() -> void:
 			var k: String = "%s/%s" % [r.act, r.tier]
 			st.rolls[k] = st.rolls.get(k, 0) + 1
 		st.rescues += m.events.filter(func(e): return e.contains(" выручил ")).size()
+		for key in ["нашёл чашу", "нашёл оберег", "нашёл свечу", "заложил", "алтарь собран", "разорил алтарь", "растоптал", "не встала", "светит — заложить", "передал", "подобрал", "ничего не нащупал", "зажёг", "не занялся", "не принимает", "вырвался"]:
+			st.get_or_add("alt", {})[key] = st.alt.get(key, 0) + m.events.filter(func(e): return e.contains(key)).size()
 		st.frozen += m.events.filter(func(e): return e.ends_with("дрожит от холода")).size()
 		st.turns += m.turn
 		st.tasks += m.tasks_done
@@ -105,9 +107,10 @@ func _init() -> void:
 			choices[k] = choices.get(k, 0) + 1
 	var pc := func(a, b) -> String: return "%d%%" % roundi(100.0 * a / maxf(1, b))
 	print("ПАРТИЙ %d%s" % [n, (" · условие " + weather_only) if weather_only else ""])
+	print("алтари за партию: %s" % ", ".join(st.get("alt", {}).keys().map(func(k): return "%s %.2f" % [k, st.alt[k] / float(n)])))
 	print("победы: искатель %s · прятуны задачами %s · искатель стал жертвой %s" % [pc.call(st.seeker_wins, n), pc.call(st.task_wins, n), pc.call(st.victim_wins, n)])
 	print("встреч за партию %.2f · партий без встреч %s · нападений прятунов %.2f · потерь духа %.2f" % [float(st.encounters) / n, pc.call(st.zero_enc, n), float(st.by_hider) / n, float(st.spirit_lost) / n])
-	print("исходы встреч: пойман %s · оглушён %s · сбежал %s" % [pc.call(st.caught, st.encounters), pc.call(st.stunned, st.encounters), pc.call(st.escaped, st.encounters)])
+	print("исходы встреч: пойман %s · вырвался %s · оглушён %s · сбежал %s" % [pc.call(st.caught, st.encounters), pc.call(st.torn, st.encounters), pc.call(st.stunned, st.encounters), pc.call(st.escaped, st.encounters)])
 	print("обысков %.2f (находок %.2f) · силков сработало %.2f · рывков %.2f за партию" % [float(st.searches) / n, float(st.search_hits) / n, float(st.snared) / n, float(st.sprints) / n])
 	print("искатель видит прятуна в %s ходов · круг: рядом %s · близко %s · далеко %s" % [pc.call(st.seen_turns, st.seeker_turns), pc.call(st.band["рядом"], st.seeker_turns), pc.call(st.band["близко"], st.seeker_turns), pc.call(st.band["далеко"], st.seeker_turns)])
 	print("огней %.2f за партию · успеть можно к %d%% · потушено %.2f · развилок %.2f за партию" % [float(st.fires) / n, roundi(100.0 * st.fires_ok / maxi(1, st.fires)), float(st.doused) / n, float(st.forks) / n])

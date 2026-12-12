@@ -26,7 +26,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, echo = t_echo, world = t_world, pair = t_pair, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, echo = t_echo, world = t_world, pair = t_pair, altar = t_altar, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -763,7 +763,7 @@ func t_stones() -> void:
 	ok(m.submit("S", {move = Vector2i(10, 9), douse = true}) == "" and not m.tasks[0].done and m.tasks_done == 0, "искатель дошёл и потушил камень")
 	m.players.H.pos = Vector2i(10, 9)
 	m.players.S.pos = Vector2i(0, 0)
-	ok(m.submit("H", {ritual = true}).begins_with("камень потушен"), "потушенный камень %d хода нельзя зажечь" % Match.SEAL)
+	ok(m.submit("H", {ritual = true}).begins_with("алтарь потушен"), "потушенный камень %d хода нельзя зажечь" % Match.SEAL)
 	ok(m.view_for("H").tasks[0].sealed > 0, "прятун видит, сколько ждать")
 	# огонь прогорает HOLD ходов и освящает камень; освящённый не потушить
 	var b := new_match()
@@ -795,18 +795,20 @@ func t_stones() -> void:
 	r.players.H.relic = 0
 	r.set_tasks([Vector2i(10, 10)])
 	ok(r.submit("H", {ritual = true}).contains("свеча"), "без свечи обряд не начать")
-	r.relics = [{pos = Vector2i(10, 9)}]
+	r.grid.set_cell(Vector2i(10, 9), Grid.Cell.HIDE)
+	r.grid.set_cell(Vector2i(10, 8), Grid.Cell.HIDE)
+	r.relics = [{pos = Vector2i(10, 9), kind = "candle"}]
 	ok(r.voices_for("H").any(func(x): return x.skill == "Чутьё" and x.sure and x.text.contains(Match.DIRS[Vector2i(0, -1)])), "чутьё ведёт к тайнику")
 	r.submit("H", {move = Vector2i(10, 8), dig = true, mode = "rake"})
 	r.submit("S", {})
 	ok(r.players.H.relic == 0 and r.view_for("H").dug == [Vector2i(10, 8)], "пустой поиск отмечается у прятунов")
 	ok(r.view_for("S").dug.is_empty(), "искатель не видит поисков")
-	r.submit("H", {move = Vector2i(10, 9), dig = true})
+	r.submit("H", {move = Vector2i(10, 9), dig = true, mode = "rake"})
 	r.submit("S", {})
 	ok(r.players.H.relic == 1 and r.relics.is_empty(), "свеча найдена в тайнике")
 	var rr := new_match()
 	rr.set_relics([Vector2i(1, 1), Vector2i(2, 2), Vector2i(3, 3)])
-	ok(rr.relics.size() == 3 and not str(rr.view_for("S")).contains("relics"), "тайники скрыты от игроков")
+	ok(rr.relics.filter(func(x): return x.kind == "candle").size() == 3 and not str(rr.view_for("S")).contains("relics"), "тайники скрыты от игроков")
 
 
 func t_analysis() -> void:
@@ -1110,3 +1112,58 @@ func t_pair() -> void:
 		f.submit("S", {move = f.players.S.pos})
 		f.submit("H", {move = Vector2i(8, 3), ritual = true})
 	ok(not f.tasks[2].done and f.players.H.relic == 1, "горят два — третий камень не берётся")
+
+
+func t_altar() -> void:
+	var m := new_match()
+	m.players.H.relic = 0
+	m.players.H.pos = Vector2i(8, 8)
+	m.players.H.bowl = 1
+	ok(m.altar_site(Vector2i(8, 8)) == "" and m.altar_site(Vector2i(5, 2)).contains("изб"), "святая земля: поле — можно, у избы — нет")
+	m.submit("H", {move = Vector2i(8, 8), ritual = true, mode = "loud"})
+	m.submit("S", {})
+	ok(m.tasks.size() == 1 and m.tasks[0].bowl and not m.tasks[0].sign and m.players.H.bowl == 0, "чаша заложена — алтарь начат")
+	ok(m.altar_site(Vector2i(8, 10)).contains("близко"), "второй алтарь не ближе %d клеток" % Match.ALTAR_APART)
+	ok(m.submit("H", {move = Vector2i(8, 8), ritual = true}).contains("оберег"), "недособранный алтарь просит недостающее")
+	m.players.H.sign = 1
+	m.submit("H", {move = Vector2i(8, 8), ritual = true, mode = "loud"})
+	m.submit("S", {})
+	ok(Match.complete(m.tasks[0]) and m.submit("H", {move = Vector2i(8, 8), ritual = true}).contains("свеча"), "алтарь собран — дальше свеча")
+	m.players.H.relic = 1
+	m.submit("H", {move = Vector2i(8, 8), ritual = true, mode = "loud"})
+	m.submit("S", {})
+	ok(m.tasks[0].done and m.players.H.relic == 0, "собранный алтарь зажигается свечой")
+	# искатель разоряет недособранный алтарь
+	var k := new_match()
+	k.tasks = [k._altar(Vector2i(2, 10))]
+	k.tasks[0].bowl = true
+	k.players.S.pos = Vector2i(2, 10)
+	k.submit("H", {})
+	k.submit("S", {move = Vector2i(2, 10), douse = true})
+	ok(k.tasks.is_empty() and k.score[Match.Role.SEEKER] == Match.PTS.scatter, "искатель разорил алтарь: +%d" % Match.PTS.scatter)
+	# чаша у избы: выломать наверняка; руки не больше CARRY
+	var d := new_match()
+	d.players.H.relic = 0
+	d.players.H.pos = Vector2i(5, 2)
+	d.relics = [{pos = Vector2i(5, 1), kind = "bowl"}]
+	ok(d.loot_kind_at(Vector2i(5, 1)) == "bowl" and d.loot_kind_at(Vector2i(8, 8)) == "", "у избы — тайник с чашей, в поле тайника нет")
+	d.submit("H", {move = Vector2i(5, 1), dig = true, mode = "smash"})
+	d.submit("S", {})
+	ok(d.players.H.bowl == 1 and d.alarms.any(func(a): return a.kind == "dig"), "выломал — чаша в руках, но грохот слышен")
+	d.players.H.relic = 2
+	ok(d.submit("H", {move = Vector2i(5, 2), dig = true}).contains("руки"), "больше %d деталей не унести" % Match.CARRY)
+	# передать союзнику; пойманный роняет — искатель топчет
+	var g := new_match()
+	g.add_player("H2", Match.Role.HIDER, Vector2i(10, 11))
+	g.players.H.relic = 1
+	g.submit("H", {move = Vector2i(10, 10), give = "H2"})
+	g.submit("H2", {move = Vector2i(10, 11)})
+	g.submit("S", {})
+	ok(g.players.H2.relic == 1 and g.players.H.relic == 0, "свеча передана союзнику рядом")
+	g._drop(g.players.H2)
+	ok(g.relics.any(func(x): return x.get("loose", false) and x.pos == Vector2i(10, 11)) and g.view_for("S").loose.size() == 1, "выроненное лежит на месте — видно всем")
+	g.relics.append({pos = Vector2i(1, 0), kind = "bowl", loose = true})
+	g.submit("H", {move = Vector2i(10, 10)})
+	g.submit("H2", {move = Vector2i(10, 11)})
+	g.submit("S", {move = Vector2i(2, 0)})
+	ok(not g.relics.any(func(x): return x.pos == Vector2i(1, 0)), "искатель растоптал выроненную чашу по пути")
