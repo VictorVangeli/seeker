@@ -80,9 +80,28 @@ const ROLL_OUTCOME := {
 }
 var off_flags := {}
 var action := "move"              # главное действие хода — одно
+var course_route: Array = []          # кэш пути до course: путь ищется ~1 мс, кадр не должен его пересчитывать
 var course := Vector2i(-1, -1)    # куда игрок идёт несколько ходов: клик по дальней клетке; каждый ход шаг к ней
 var advice := {}
 var pops: Array = []               # всплывающие над клеткой итоги: {text, sub, pos, t0, col}
+var note_turn := -1
+var turn_note := ""
+var score_seen := ""
+var tips_seen := {}                 # пояснения механик, уже показанные в этой партии
+var tip_queue: Array = []
+## Пояснение механики — один раз, когда она впервые встретилась. Коротко: что это и что делать.
+const TIPS := {
+	"fog": ["Туман", "С %d-го хода круг во всю карту сжимается — по клетке за ход. За кругом: прятуна видно, второй ход подряд — туман забирает его в клеть; искатель теряет свет, а потом дух. [b]Как бороться:[/b] держаться внутри; каждый горящий или освящённый камень раздвигает круг и тянет его к себе."],
+	"snare_h": ["Силок (N)", "Поставьте на клетку рядом с местом, куда идёте. Искатель его не видит. Наступит — стоит ход и уязвим: подойдите и «Напасть» (A), победа отнимет у него дух (+1)."],
+	"snare_s": ["Вы в силке", "Ход стоите на месте и уязвимы: прятун рядом может напасть и отнять дух. Обыск (F) снимает силки на соседней клетке."],
+	"cage": ["Клеть", "Пойманный сидит в клети у старта искателя. Товарищ, вставший рядом, «Выручить» (Y) — освободит (+1 прятунам). Не выручили — через %d хода вернётся сам, у края круга, без свечи."],
+	"cage_s": ["Клеть", "Пойманный ждёт в клети у вашего старта. Прятуны попробуют его выручить — стерегите клеть или ловите остальных. Через %d хода он вернётся сам."],
+	"fire_s": ["Огонь на камне", "Горит %d хода, потом камень освящён: +%d прятунам. Дойдите и «Потушить» (E): +%d вам. Внизу видно, успеваете ли."],
+	"fire_h": ["Огонь горит", "Камень освятится через %d хода (+%d). Искатель видит огонь — уводите его, ставьте силки, зажигайте второй камень в другом конце."],
+	"spirit": ["Дух искателя", "Отнять дух: победить искателя в драке, когда он в силке или оглушён, или он сам задержится в тумане. Каждый дух — +1 прятунам; дух 0 — прятуны побеждают."],
+	"dice": ["Бросок", "Рискованное действие решает кубик d20 + параметр героя против сложности. Шанс видно на кнопках способа (1, 2) до приказа."],
+	"respawn": ["Возвращение", "Пойманный прятун вернулся из тумана у края круга — без свечи. Искать её придётся снова."],
+}                # итог прошлого хода одной строкой: причина и следствие
 var goal := {}                     # шаги к победе этого хода: строки чек-листа и клетка-цель с подписью                  # совет хода искателю: {move, why, douse?, search?} — клавиша V
 var timer_on := true
 var phase_left := 0.0             # таймер фазы, с
@@ -108,6 +127,8 @@ const ACTS := {
 	"rescue": {name = "Выручить", key = "Y", side = 1, text = "Встать рядом с клетью у старта искателя и выпустить пойманного товарища. Искатель далеко — без броска; рядом — способ решает кубик."},
 	"trap": {name = "Капкан", key = "T", side = 0, text = "Поставить капкан рядом с клеткой, куда идёте: прошедший прятун поднимет тревогу на карте."},
 }
+const ACT_GAIN := {"dig": "найти свечу", "ritual": "+%d, круг шире" , "hide": "фонарь не видит", "snare": "искатель застрянет",
+	"decoy": "ложный след", "attack": "−1 дух искателю", "douse": "+%d", "search": "найти в стогу", "rescue": "+%d, товарищ свободен", "trap": "тревога на карте"}
 var time_of_day := "dusk"
 var game_mode := "team"
 var soul_seen := 0
@@ -538,6 +559,17 @@ void fragment() {
 	ui.goal_text = rich.call(ui.goal, 230.0, true, 12)
 	ui.goal_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
+	# ===== по центру под счётом: пояснение механики, впервые встреченной =====
+	ui.tipcard = card.call(Color(0.08, 0.07, 0.05, 0.95), Color(COL.ochre, 0.7))
+	ui.tipcard.get_theme_stylebox("panel").set_content_margin_all(12)
+	ui.tipcard.mouse_filter = Control.MOUSE_FILTER_STOP
+	ui.tipcard.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	ui.tipcard.gui_input.connect(func(ev): if ev is InputEventMouseButton and ev.pressed: _close_tip())
+	ui.tipcard.visible = false
+	hud.add_child(ui.tipcard)
+	ui.tip_text = rich.call(ui.tipcard, 300.0, true, 12)
+	ui.tip_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
 	# ===== слева под шагами: голоса навыков =====
 	ui.voices = VBoxContainer.new()
 	ui.voices.add_theme_constant_override("separation", 4)
@@ -608,15 +640,30 @@ void fragment() {
 		var kk: String = k
 		var b := _link(acts, ACTS[k].name, ACTS[k].key, func(): _select(kk), "", tex.get("icon_" + k))
 		b.toggle_mode = true
+		var bx := _box(Color(0.1, 0.09, 0.07, 0.9), Color(COL.paper, 0.28), 0)   # похоже на кнопку: рамка и фон
+		bx.set_corner_radius_all(4)
+		b.add_theme_stylebox_override("normal", bx)
+		var hov := bx.duplicate()
+		hov.border_color = Color(COL.ochre, 0.8)
+		b.add_theme_stylebox_override("hover", hov)
+		var g := Label.new()                 # что даст действие — сразу на кнопке
+		g.add_theme_font_override("font", font_ui)
+		g.add_theme_font_size_override("font_size", 11)
+		g.add_theme_color_override("font_color", Color(COL.ochre.lightened(0.15), 0.85))
+		g.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var hb: HBoxContainer = b.get_meta("box")
+		hb.add_child(g)
+		hb.move_child(g, hb.get_child_count() - 2)
+		b.set_meta("gain", g)
 		ui.acts[k] = b
-	ui.sprint = _link(acts, "Рывок −%d силы" % Match.SPRINT_COST, "Q", func(): _toggle("sprint"), "Ещё +%d клетка за ход ценой %d выносливости. Стоять — +2 выносливости, идти — +1. Кроны и бурелом стоят 2 шага, брод — 3." % [Match.SPRINT, Match.SPRINT_COST])
+	ui.sprint = _link(acts, "Рывок", "Q", func(): _toggle("sprint"), "Ещё +%d клетка за ход ценой %d выносливости. Стоять — +2 выносливости, идти — +1. Кроны и бурелом стоят 2 шага, брод — 3." % [Match.SPRINT, Match.SPRINT_COST])
 	ui.sprint.toggle_mode = true
 	ui.use = _link(acts, "Предмет", "U", func(): _cycle_use(m.players[viewer]); _redraw(), "")
 	ui.betray = _link(acts, "Выдать", "X", func(): _cycle_betray(m.players[viewer]); _redraw(), "Только в режиме «каждый за себя»: искатель увидит, где стоит выбранный товарищ, а вы получите 2 очка.")
 	ui.go_box = ui.mid
 	ui.go = _link(mh, "Отдать приказ", "Enter", _confirm, "Отдать приказ. Все отдают приказы тайно и одновременно; когда приказы есть у всех — ход разыгрывается разом.")
 	ui.go.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	ui.go.custom_minimum_size = Vector2(150, 38)
+	ui.go.custom_minimum_size = Vector2(152, 36)
 	var gl: Label = ui.go.get_meta("label")
 	ui.go.get_meta("key").add_theme_color_override("font_color", Color(COL.ink, 0.7))
 	ui.go.get_meta("key").get_parent().get_theme_stylebox("panel").border_color = Color(COL.ink, 0.45)
@@ -749,7 +796,7 @@ func _camera(snap := false) -> void:
 		var lo: float = safe.end[ax] - mapsz[ax] - safe.size[ax] * 0.22
 		var hi: float = safe.position[ax] + safe.size[ax] * 0.22
 		want[ax] = clampf(want[ax], lo, hi) if lo <= hi else safe.get_center()[ax] - mapsz[ax] / 2
-	board.position = want if snap else board.position.lerp(want, 1.0 - exp(-get_process_delta_time() * 7.0))   # мягко и одинаково при любом FPS
+	board.position = want if snap else board.position.lerp(want, 1.0 - exp(-get_process_delta_time() * 11.0))   # мягко и одинаково при любом FPS
 
 
 ## Клетки хода важнее панелей: панель, которая легла на них (или на героя и цель), почти исчезает и пропускает клики.
@@ -850,6 +897,8 @@ func _place_hud() -> void:
 	ui.score_box.position = Vector2((vs.x - ui.score_box.size.x) / 2, mg - 2 if not narrow else ui.sys.position.y + ui.sys.size.y + 4)
 	ui.right.reset_size()
 	ui.right.position = Vector2(vs.x - ui.right.size.x - mg, ui.sys.position.y + ui.sys.size.y + 10)
+	ui.tipcard.reset_size()
+	ui.tipcard.position = Vector2(vs.x - ui.tipcard.size.x - 16, 56)       # справа сверху: центр карты свободен
 	ui.goal.reset_size()
 	ui.goal.position = Vector2(mg, maxf(ui.top.position.y + ui.top.size.y, ui.score_box.position.y + ui.score_box.size.y) + 10)
 	ui.goal.visible = not narrow
@@ -860,15 +909,15 @@ func _place_hud() -> void:
 	ui.mid_box.vertical = narrow
 	ui.mid_box.add_theme_constant_override("separation", 10 if narrow else 18)
 	for b in ui.links:                    # на телефоне клавиш нет — рамки с клавишами прячем
-		if b.has_meta("key"):
+		if b.has_meta("key") and not b.has_meta("gain"):
 			b.get_meta("key").get_parent().visible = not narrow
 		b.custom_minimum_size.x = 0.0 if b != ui.go else b.custom_minimum_size.x
 		_link_set(b, b.get_meta("label").text)
 	_link_set(ui.rules, "?" if narrow else "Правила")
 	_link_set(ui.again, "↻" if narrow else "Заново")
 	var hero_w: float = 0.0 if narrow else ui.left.get_combined_minimum_size().x
-	var w: float = vs.x - 2 * mg if narrow else minf(720.0, vs.x - hero_w - 3 * mg)
-	ui.go.custom_minimum_size = Vector2(w - 28, 38) if narrow else Vector2(150, 38)
+	var w: float = vs.x - 2 * mg if narrow else minf(580.0, vs.x - hero_w - 3 * mg)
+	ui.go.custom_minimum_size = Vector2(w - 28, 36) if narrow else Vector2(152, 36)
 	ui.hint.custom_minimum_size.x = w - 28 if narrow else w - ui.go.custom_minimum_size.x - 60
 	ui.order.custom_minimum_size.x = ui.hint.custom_minimum_size.x - 40
 	ui.mid.reset_size()
@@ -1097,6 +1146,9 @@ func new_match(seed_value: int, forced := "") -> void:
 	rolls_seen = 0
 	course = Vector2i(-1, -1)
 	pops = []
+	score_seen = ""
+	turn_note = ""
+	tips_seen = {}
 	facing = {}
 	last_pos = {}
 	disp = {}
@@ -1116,7 +1168,8 @@ func new_match(seed_value: int, forced := "") -> void:
 	light.material.set_shader_parameter("seed", float(seed_value % 97))
 	if not rules_seen:
 		rules_seen = true
-		_show_rules()
+		modal_queue.push_front(_intro_text())
+		_next_modal()
 	_advance()
 
 
@@ -1180,10 +1233,36 @@ func _collect(before: int) -> void:
 			var head: String = "%s «%s»" % [{"search": "Обыск", "douse": "Тушение", "rescue": "Выручка"}[r.act], md.name]
 			var num: String = "" if r.tier == "sure" else " %d%+d = %d против %d." % [r.die, r.bonus, r.total, r.dc]
 			_feed("%s:%s %s — %s." % [head, num, TIER[r.tier][0], ROLL_OUTCOME[r.act][r.tier]], "⚄", Color(TIER[r.tier][1]))
+	if m.rolls.size() > rolls_seen:
+		_tip_once("dice")
 	rolls_seen = m.rolls.size()
+	if note_turn != m.turn:
+		note_turn = m.turn
+		turn_note = ""
+	var notes: Array = []
+	for e in m.events.slice(before):
+		var hf := _humanize(e)
+		if not hf.is_empty() and hf.col in [COL.rust, COL.ochre] and notes.size() < 2 and not notes.has(hf.text):
+			notes.append(hf.text)
+	var me_now: Dictionary = m.players[viewer]
+	if m.zone_active() and not me_now.caught and not m.in_zone(me_now.pos, m.turn + 1):
+		notes.append("ваша клетка на следующем ходу окажется в тумане")
+	if not notes.is_empty():
+		turn_note = " ".join(notes) if turn_note == "" else turn_note + " " + " ".join(notes)
 	for e in m.events.slice(before):
 		var f := _humanize(e)
 		_pop_for(e, t0)
+		var mine_side: bool = m.players[viewer].role == Match.Role.SEEKER
+		if e.ends_with("попал в силок"):
+			_tip_once("snare_s" if mine_side else "spirit")
+		elif e.begins_with("встреча") and e.contains("→ caught"):
+			_tip_once("cage_s" if mine_side else "cage")
+		elif e.contains("зажёг камень"):
+			_tip_once("fire_s" if mine_side else "fire_h")
+		elif e.contains("теряет дух") or e.begins_with("туман вытянул"):
+			_tip_once("spirit")
+		elif e.ends_with("вернулся из тумана") and not mine_side:
+			_tip_once("respawn")
 		if not f.is_empty():
 			_feed(f.text, f.icon, f.col)
 			if f.icon == "▲" or f.col == COL.rust:
@@ -1239,6 +1318,32 @@ func _draw_clock() -> void:
 	c.tooltip_text = "Время на приказ: свеча догорит — ход уйдёт по текущему плану."
 
 
+func _tip_once(key: String) -> void:
+	if tips_seen.has(key) or not TIPS.has(key):
+		return
+	tips_seen[key] = true
+	var body: String = TIPS[key][1]
+	if "%d" in body:
+		body = body % {"fog": [Match.ZONE_START], "cage": [Match.RESPAWN], "cage_s": [Match.RESPAWN], "fire_s": [Match.HOLD, Match.PTS.holy, Match.PTS.douse], "fire_h": [Match.HOLD, Match.PTS.holy]}[key]
+	tip_queue.append("[b][color=#f3d26a]%s[/color][/b]\n%s\n[color=#7a7058][font_size=10]клик — закрыть[/font_size][/color]" % [TIPS[key][0], body])
+	_show_tip()
+
+
+func _show_tip() -> void:
+	if ui.tipcard.visible or tip_queue.is_empty():
+		return
+	ui.tip_text.text = tip_queue.pop_front()
+	ui.tipcard.visible = true
+	ui.tipcard.modulate.a = 0.0
+	_place_hud()
+	create_tween().tween_property(ui.tipcard, "modulate:a", 1.0, 0.25)
+
+
+func _close_tip() -> void:
+	ui.tipcard.visible = false
+	_show_tip()
+
+
 func _toast(text: String) -> void:
 	(toast.get_child(0) as Label).text = "▲  " + text
 	_place_hud()
@@ -1258,6 +1363,10 @@ func _feed(text: String, icon: String, col: Color) -> void:
 func _digest() -> void:
 	var v := m.view_for(viewer)
 	var me: Dictionary = v.me
+	if v.zone.radius >= 50 and v.zone.shrink_in > 0 and v.zone.shrink_in <= Match.ZONE_WARN or v.zone.radius < 50:
+		_tip_once("fog")
+	if me.role == Match.Role.HIDER and m.turn >= 3 and me.items.get("snare", 0) > 0:
+		_tip_once("snare_h")
 	if v.alarms.size() > 0:
 		_feed("Тревога: %d отметк%s на карте — там только что был прятун." % [v.alarms.size(), "а" if v.alarms.size() == 1 else "и"], "▲", COL.rust)
 	if v.noises.size() > 0:
@@ -1442,6 +1551,22 @@ func _choose(c: String) -> void:
 	_advance()
 
 
+## Вступление: три строки вместо правил. Остальное объясняется по ходу, когда механика впервые встретится.
+func _intro_text() -> String:
+	var me: Dictionary = m.players[viewer]
+	var kit: Dictionary = Content.ROLES[me.role_id]
+	var seeker: bool = me.role == Match.Role.SEEKER
+	var t := "[font_size=22]%s «%s»[/font_size]\n\n" % ["Вы — искатель" if seeker else "Вы — прятун " + viewer, kit.name]
+	t += "[b]Цель — %d очков.[/b] Счёт вверху по центру, под ним — сколько осталось и как добрать.\n\n" % Match.WIN_SCORE
+	if seeker:
+		t += "[color=#f3d26a]+%d[/color] поймать прятуна — подойти вплотную.\n[color=#f3d26a]+%d[/color] потушить огонь на камне — огни видны всем.\n\n" % [Match.PTS.catch, Match.PTS.douse]
+	else:
+		t += "[color=#f3d26a]1.[/color] Найти свечу в тайнике (стог, бурелом, крона).\n[color=#f3d26a]2.[/color] Зажечь камень ◇ — догорит, [color=#f3d26a]+%d[/color].\n[color=#f3d26a]3.[/color] Не попасться искателю.\n\n" % Match.PTS.holy
+	t += "[b]Как ходить:[/b] кликните клетку, проверьте строку приказа внизу, Enter. Все ходят одновременно и тайно.\n\n"
+	t += "[color=#9a9078]Слева — шаги к победе. Новое (туман, силки, клеть) объясним, когда встретится. Все правила — H.[/color]"
+	return t
+
+
 func _rules_text() -> String:
 	var me: Dictionary = m.players[viewer]
 	var kit: Dictionary = Content.ROLES[me.role_id]
@@ -1453,7 +1578,7 @@ func _rules_text() -> String:
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом: прятуны не знают, куда пойдёте вы, вы — куда они. Кликните клетку в подсвеченной зоне, затем «Сделать ход». Рывок (Q) — дальше, но тратит выносливость.\n\n"
 		t += "[b]Что вы видите:[/b] всё в свете фонаря, кроме спрятанных в стогах. [b]Круг близости[/b] вокруг вас: широкий синий — прятуны далеко, жёлтый — близко (3–5 клеток), тесный красный — рядом (1–2). Круг «рядом», а в свете никого — обыщите стог (F).\n\n"
 		t += "[b]Улики:[/b] шум обряда (кольца), тревоги капканов, вороны, следы. «Выслеживание» читает только видимый след, «Нюх» — запах по ветру. Жёлтый голос уверен и не лжёт.\n\n"
-		t += "[b]Встреча:[/b] закончите ход рядом с прятуном или пройдите вплотную — оба тайно выбираете действие, затем d20. Каждые 3 хода зона-круг сужается."
+		t += "[b]Встреча:[/b] закончите ход рядом с прятуном или пройдите вплотную — оба тайно выбираете действие, затем d20."
 	else:
 		t = "[font_size=22]Вы — прятун %s «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [viewer, kit.name, kit.text]
 		t += "[b]Цель:[/b] первыми набрать %d очков: освятить камень — +%d, отнять у искателя дух — +%d. Искатель получает +%d за пойманного и +%d за потушенный огонь. Таймера нет: круг тумана поднимается на %d-м ходу во всю карту и сжимается по клетке за ход — следующий край виден пунктиром. Кто закончил ход за кругом — виден искателю и теряет 2 силы; второй ход подряд — туман забирает (+%d искателю), через %d хода вы вернётесь без свечи. Финальный круг всегда накрывает камень.\n\n[b]Выживание.[/b] [color=#9cb8d8]Тепло[/color]: в чистом поле оно уходит (в дождь, грозу и туман — каждый ход), в стогу возвращается, у горящего огня — быстрее всего, но огонь видят все. Окоченели — идёте медленнее, без рывка, и искатель слышит дрожь. [color=#b2553f]Рана[/color]: ушли от искателя — %d хода кровь оставляет след везде, даже в стогу. [b]Клеть[/b]: пойманного уводят в клеть у старта искателя; закончите ход рядом с ней — выручите товарища (+%d), иначе он вернётся сам через %d хода. Пустой стог после обыска разворошён — укрытий становится меньше. [b]Кубик[/b]: выручка рядом с искателем — бросок: «тихо отпереть» (ловкость) он не услышит, «выломать» (сила) почти наверняка, но шумно. [b]Огни раздвигают туман[/b]: каждый горящий и освящённый камень расширяет круг и тянет его к себе — зажигайте, чтобы жить дольше. Лимита ходов нет.\n\n" % [Match.WIN_SCORE, Match.PTS.holy, Match.PTS.spirit, Match.PTS.catch, Match.PTS.douse, Match.ZONE_START, Match.PTS.fog, Match.WOUND, Match.PTS.rescue, Match.RESPAWN]
@@ -1463,7 +1588,7 @@ func _rules_text() -> String:
 		t += "[b]Прятаться:[/b] в стогу «Спрятаться» (Z) — невидимы даже в свете фонаря, но искатель может обыскать стог. В деревьях следов нет.\n\n"
 		t += "[b]Страх[/b] — ваш круг близости: чем ближе искатель, тем теснее и краснее. «Дым» значит, что вы с подветренной стороны и он вас не учует.\n\n"
 		t += "[b]Охота хитростью:[/b] силок (N) на соседнюю клетку — искатель его не видит. Попавший в силок или оглушённый уязвим: «Напасть» (A); победа в драке отнимает у него дух. Дух 0 — победа прятунов.\n\n"
-		t += "[b]Встреча:[/b] тайно выберите — бежать, драться или приманка. Бег стоит %d выносливости. Зона-круг каждые 3 хода сужается — вне её вас выдаст." % Match.FLEE_COST
+		t += "[b]Встреча:[/b] тайно выберите — бежать, драться или приманка. Бег стоит %d выносливости.\n\n[b]Клеть и возвращение:[/b] пойманный сидит в клети у старта искателя. Товарищ рядом с клетью — «Выручить» (Y). Не выручили — через %d хода вернётесь сами, у края круга, без свечи." % [Match.FLEE_COST, Match.RESPAWN]
 	return t
 
 
@@ -1725,7 +1850,11 @@ func _objective(v: Dictionary) -> Dictionary:
 
 func _objective_text(o: Dictionary) -> String:
 	var t := "[font_size=10][color=#d9a64a]ШАГИ К ПОБЕДЕ[/color][/font_size]"
-	for ln in o.lines:
+	var shown: Array = o.lines.filter(func(l): return l[1] in ["now", "warn"])
+	var nxt: Array = o.lines.filter(func(l): return l[1] == "next")
+	if not nxt.is_empty():
+		shown.append(nxt[0])
+	for ln in shown:
 		var mark: String = {"done": "[color=#7f9a6a]✓[/color]", "now": "[color=#f3d26a]▸[/color]", "next": "[color=#6a6250]·[/color]", "warn": "[color=#e0603a]![/color]"}[ln[1]]
 		var col: String = {"done": "#7a7262", "now": "#f3e6c4", "next": "#8a8270", "warn": "#f0a080"}[ln[1]]
 		t += "\n%s [color=%s]%s[/color]" % [mark, col, ln[0]]
@@ -1828,7 +1957,7 @@ func _redraw() -> void:
 			if not disp.has(p.id):
 				disp[p.id] = _center(last_pos[p.id])
 			var pts: Array = [disp[p.id]] + route.slice(1).map(func(c): return _center(c))
-			anim[p.id] = {pts = pts, t0 = Time.get_ticks_msec() / 1000.0, dur = 0.16 + 0.2 * (pts.size() - 1)}
+			anim[p.id] = {pts = pts, t0 = Time.get_ticks_msec() / 1000.0, dur = 0.1 + 0.14 * (pts.size() - 1)}
 		elif not anim.has(p.id):
 			disp[p.id] = _center(p.pos)
 		last_pos[p.id] = p.pos
@@ -1877,7 +2006,7 @@ func _update_light() -> void:
 	mat.set_shader_parameter("zone_c", _center(v.zone.center))
 	mat.set_shader_parameter("zone_r", (v.zone.radius + 0.5) * C if v.zone.radius < 20 else 99999.0)
 	mat.set_shader_parameter("wind", Vector2(v.wind).angle())
-	mat.set_shader_parameter("fog_a", tl.fog_a * (1.8 if v.weather == "туман" else 1.0))
+	mat.set_shader_parameter("fog_a", tl.fog_a * (1.8 if v.weather == "дымка" else 1.0))
 	frame.material.set_shader_parameter("map_size", Vector2(MAPW, MAPW))
 	frame.material.set_shader_parameter("pad", float(MAPW))
 	mat.set_shader_parameter("pad", float(MAPW))
@@ -1899,7 +2028,7 @@ func _chip(text: String, col: Color) -> String:
 
 
 const WIND_ARROW := {Vector2i(0, 1): "↓", Vector2i(0, -1): "↑", Vector2i(1, 0): "→", Vector2i(-1, 0): "←"}
-const WEATHER_TEXT := {"ясно": "ясно", "туман": "густой туман: фонарь и чутьё −1", "дождь": "дождь: следы живут 2 хода", "листва": "сухая листва: рывок слышно", "вороны": "вороны: под кронами выдают"}
+const WEATHER_TEXT := {"ясно": "ясно", "дымка": "дымка (погода): фонарь и чутьё −1", "дождь": "дождь: следы живут 2 хода", "листва": "сухая листва: рывок слышно", "вороны": "вороны: под кронами выдают"}
 
 
 func _update_ui() -> void:
@@ -1994,7 +2123,18 @@ func _update_ui() -> void:
 		line += "      [color=#e0603a]Встреча[/color]"
 	ui.phase.text = line
 	ui.tbar.visible = my_turn and timer_on
-	ui.score.text = "[color=#e08a6a]Искатель[/color]  [font_size=28][b]%d[/b][/font_size][color=#7a7058]/%d[/color]          [font_size=28][b]%d[/b][/font_size][color=#7a7058]/%d[/color]  [color=#9cb8d8]Прятуны[/color]" % [v.score_s, v.win_score, v.score_h, v.win_score]
+	var mine_s: bool = seeker
+	ui.score.text = "[color=#e08a6a]%sИскатель[/color]  [font_size=28][b]%d[/b][/font_size][color=#7a7058]/%d[/color]          [font_size=28][b]%d[/b][/font_size][color=#7a7058]/%d[/color]  [color=#9cb8d8]Прятуны%s[/color]" % ["[font_size=11][color=#f3d26a]вы ▸[/color][/font_size] " if mine_s else "", v.score_s, v.win_score, v.score_h, v.win_score, "" if mine_s else " [font_size=11][color=#f3d26a]◂ вы[/color][/font_size]"]
+	var sc_key := "%d:%d" % [v.score_s, v.score_h]
+	if sc_key != score_seen:
+		if score_seen != "":                     # счёт изменился — вспышка, чтобы заметили
+			ui.score_box.pivot_offset = ui.score_box.size / 2
+			var tw := create_tween()
+			tw.tween_property(ui.score_box, "scale", Vector2(1.15, 1.15), 0.12)
+			tw.parallel().tween_property(ui.score_box, "modulate", Color(1.6, 1.4, 0.9), 0.12)
+			tw.tween_property(ui.score_box, "scale", Vector2.ONE, 0.35)
+			tw.parallel().tween_property(ui.score_box, "modulate", Color.WHITE, 0.6)
+		score_seen = sc_key
 	ui.score.tooltip_text = "Гонка до %d очков. Искателю: пойман прятун +%d, потушен огонь +%d. Прятунам: освящён камень +%d, отнят дух +%d." % [v.win_score, Match.PTS.catch, Match.PTS.douse, Match.PTS.holy, Match.PTS.spirit]
 	var alive_n := m.players.values().filter(func(p): return not p.caught).size()
 	var ptw := _path_to_win(v, me.role == Match.Role.SEEKER)
@@ -2016,19 +2156,27 @@ func _update_ui() -> void:
 	for k in ACTS:
 		var b: Button = ui.acts[k]
 		var reason := _act_reason(k, v)
-		b.visible = (ACTS[k].side == -1 or ACTS[k].side == me.role) and alive and my_turn and (reason == "" or action == k)   # только то, что можно сделать сейчас
+		b.visible = (ACTS[k].side == -1 or ACTS[k].side == me.role) and alive    # набор не прыгает: недоступное приглушено, причина — в подсказке
 		b.disabled = reason != ""
 		b.modulate.a = 0.38 if b.disabled else 1.0
 		b.button_pressed = action == k
 		var cnt := ""
 		if k in ["snare", "decoy", "trap"]:
 			cnt = " ×%d" % me.items[k]
-		_link_set(b, ACTS[k].name + cnt, COL.ochre.lightened(0.25) if action == k else COL.paper)
-		b.tooltip_text = (ACTS[k].text % (Match.TASK_WORK if k == "ritual" else Match.SEAL) if "%d" in ACTS[k].text else ACTS[k].text) + ("" if reason == "" else "\n\nСейчас нельзя: " + reason)
+		var gain: String = ACT_GAIN.get(k, "")
+		if "%d" in gain:
+			gain = gain % {"ritual": Match.PTS.holy, "douse": Match.PTS.douse, "rescue": Match.PTS.rescue}[k]
+		# компактно: у кнопки иконка и клавиша; название и что даст — только у выбранного; полное — в подсказке
+		(b.get_meta("gain") as Label).text = ""     # что даст — в подсказке и строке приказа
+		b.custom_minimum_size.x = 0
+		if b.has_meta("key"):
+			(b.get_meta("key") as Label).get_parent().visible = reason == "" and action != k
+		_link_set(b, (ACTS[k].name + cnt) if action == k else cnt.strip_edges(), COL.ochre.lightened(0.25) if action == k else COL.paper)
+		b.tooltip_text = ACTS[k].name + cnt + ("  [" + ACTS[k].key + "]") + (" — " + gain if gain != "" else "") + "\n\n" + (ACTS[k].text % (Match.TASK_WORK if k == "ritual" else Match.SEAL) if "%d" in ACTS[k].text else ACTS[k].text) + ("" if reason == "" else "\n\nСейчас нельзя: " + reason)
 	ui.acts.move.visible = false             # идти — по клику на клетку; ссылка не нужна
 	_link_set(ui.go, "Дальше" if me.caught else ("Отдать приказ" if my_turn or not alive else "Ждём…"), COL.ink if (my_turn or me.caught) else COL.muted)
 	ui.go.disabled = m.phase == Match.Phase.OVER or (alive and not my_turn)
-	ui.sprint.visible = alive and my_turn and me.stamina >= Match.SPRINT_COST and me.snared <= 0
+	ui.sprint.visible = alive
 	ui.sprint.disabled = not my_turn or me.stamina < Match.SPRINT_COST or me.snared > 0
 	ui.sprint.modulate.a = 0.38 if ui.sprint.disabled else 1.0
 	ui.sprint.button_pressed = order_extra.get("sprint", false)
@@ -2137,6 +2285,8 @@ func _hint(v: Dictionary, my_turn: bool) -> String:
 		t = "[color=#e8c878]%s: %s.[/color] " % [md.name, md.text] + t
 	if v.shops.has(me.pos):
 		t = "вы в своей лавке — купите что-нибудь кнопкой над панелью. " + t
+	if turn_note != "" and my_turn:          # что случилось за прошлый ход — держится до приказа
+		t = "[color=#f0c890]Прошлый ход: %s[/color]\n" % turn_note + t
 	return t
 
 
@@ -2422,6 +2572,10 @@ func _cycle_betray(me: Dictionary) -> void:
 		order_extra.betray = nxt
 
 
+func verb_needs_stay(a: String) -> bool:
+	return a in ["dig", "ritual", "hide", "douse", "search", "rescue"]
+
+
 ## Приказ одной фразой: «Пройти 2 клетки и потушить огонь».
 func _order_sentence(v: Dictionary, my_turn: bool) -> String:
 	var me: Dictionary = v.me
@@ -2437,9 +2591,18 @@ func _order_sentence(v: Dictionary, my_turn: bool) -> String:
 	var n: int = maxi(0, m.grid.path(me.pos, target, 99).size() - 1)
 	if n > 0:
 		parts.append("пройти %d %s%s" % [n, ["клетку", "клетки", "клеток"][0 if n % 10 == 1 and n % 100 != 11 else (1 if n % 10 in [2, 3, 4] and not n % 100 in [12, 13, 14] else 2)], " рывком" if order_extra.get("sprint", false) else ""])
-	var verb := {dig = "искать свечу", ritual = "зажечь камень", hide = "спрятаться", attack = "напасть", douse = "потушить огонь", search = "обыскать стог", trap = "поставить капкан", snare = "поставить силок", decoy = "бросить приманку"}
+	elif verb_needs_stay(action):
+		parts.append("остаться")
+	var verb := {dig = "искать свечу", ritual = "зажечь камень", hide = "спрятаться", attack = "напасть", douse = "потушить огонь", search = "обыскать стог", trap = "поставить капкан", snare = "поставить силок", decoy = "бросить приманку", rescue = "выручить товарища"}
 	if verb.has(action):
-		parts.append(verb[action])
+		var vtxt: String = verb[action]
+		if action in ["search", "rescue", "douse"]:
+			var md: Dictionary = Match.mode_info(action, order_extra.get("mode", {"search": "careful", "rescue": "sneak", "douse": "run"}[action]))
+			if not md.is_empty():
+				vtxt += " (%s)" % md.name.to_lower()
+		if action in ["snare", "decoy", "search", "trap"] and not order_extra.has(action):
+			vtxt += " — кликните клетку для этого"
+		parts.append(vtxt)
 	for k in ["buy", "use"]:
 		if order_extra.has(k):
 			parts.append(("купить «%s»" if k == "buy" else "использовать «%s»") % Content.ITEMS[order_extra[k]].name)
@@ -2448,6 +2611,8 @@ func _order_sentence(v: Dictionary, my_turn: bool) -> String:
 	if parts.is_empty():
 		return "Остаться на месте — кликните клетку, куда идти"
 	var txt: String = parts[0] if parts.size() == 1 else ", ".join(parts.slice(0, -1)) + " и " + parts[-1]
+	if course.x >= 0 and course != target:
+		txt += " · к отмеченной цели ещё ~%d хода" % maxi(1, m.eta(m.players[viewer], course) - 1)
 	return txt.substr(0, 1).to_upper() + txt.substr(1)
 
 
@@ -2573,7 +2738,7 @@ func _process(dt: float) -> void:
 			advice = Bots.seeker_order(m, viewer, arng, true) if m.players[viewer].role == Match.Role.SEEKER else Bots.hider_order(m, viewer, arng, true)
 		_drama()
 		_banner()
-	if timer_on and not (modal.visible and modal_choices.get_child_count() == 0):
+	if timer_on and anim.is_empty() and not (modal.visible and modal_choices.get_child_count() == 0):   # время идёт, когда поле готово
 		if _pending().has(viewer) or not m.pending_encounter(viewer).is_empty():
 			phase_left -= dt
 			if phase_left <= 0.0:
@@ -2593,7 +2758,7 @@ func _process(dt: float) -> void:
 	for id in anim.keys():
 		var a: Dictionary = anim[id]
 		var k := clampf((now_s - a.t0) / a.dur, 0.0, 1.0)
-		var e := k * k * (3.0 - 2.0 * k)                  # smoothstep
+		var e := 1.0 - pow(1.0 - k, 2.2)                 # сразу в путь, мягкое торможение в конце — без вязкого разгона
 		var segs: int = a.pts.size() - 1
 		var f := e * segs
 		var si := mini(int(f), segs - 1)
@@ -2641,8 +2806,7 @@ func _process(dt: float) -> void:
 	var lv := top.get_node_or_null("leaves")
 	if lv:
 		lv.direction = Vector2(v.wind)
-	if busy or v.band == "рядом" or not crow_t.is_empty() or m.tasks.any(func(t): return t.done or t.holy or (t.work > 0 and not t.done)):
-		top.queue_redraw()                       # анимации на поле
+	top.queue_redraw()                           # на поле всегда что-то живёт: флажок цели, итоги хода, огни; кадр слоя ~1 мс
 
 
 const MINI_COL := {".": Color("#3c4a33"), ":": Color("#6b5a3c"), "b": Color("#6b5a3c"), "T": Color("#1f3328"), "#": Color("#5a3e2a"), "d": Color("#5a3e2a"), "~": Color("#25383e"), "f": Color("#3b5258"), "r": Color("#4a4a2c"), "h": Color("#8a7a4a")}
@@ -2990,7 +3154,9 @@ func _draw_top() -> void:
 		if pp.sub != "":
 			t.draw_string(font_ui, base + Vector2(-w2 / 2, 13), pp.sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(COL.paper, 0.9 * fade * k))
 	if course.x >= 0 and _pending().has(viewer):        # дальний путь: пунктир до флажка
-		var route := m.grid.path(v.me.pos, course, 999)
+		if course_route.is_empty() or course_route[0] != v.me.pos or course_route[-1] != course:
+			course_route = m.grid.path(v.me.pos, course, 999)
+		var route := course_route
 		for i in range(1, route.size()):
 			if i % 2 == 0:
 				t.draw_line(_center(route[i - 1]), _center(route[i]), Color(COL.paper, 0.35), 2.0, true)

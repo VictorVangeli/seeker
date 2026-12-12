@@ -25,7 +25,7 @@ const ROUND_LEN := 3
 ## Круг тумана: до ZONE_START — тумана нет (разведка); потом круг во всю карту и сужается равномерно,
 ## не больше клетки за ход, до ZONE_MIN к ходу ZONE_END. Никого не отрезает разом — есть время отойти.
 const ZONE_START := 6
-const ZONE_END := 20
+const ZONE_END := 26
 const ZONE_MIN := 2
 const WARMTH := 8          # тепло прятуна: в чистом поле −1 за ход в дождь, грозу, туман (в сухую — раз в 3 хода), в стогу +1, у огня +2
 const COLD_EVERY := 3      # в сухую погоду поле студит раз в столько ходов
@@ -53,7 +53,7 @@ const ZONE_WARN := 3       # сужение объявляют за стольк
 const RELOCATE := 1
 const TASKS_TO_WIN := 3     # столько камней нужно освятить
 const SEAL := 2            # потушенный камень столько ходов нельзя зажечь
-const HOLD := 6            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
+const HOLD := 7            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
 const RELICS := 9          # свечей-реликвий в тайниках; без свечи обряд не начать
 const BARK := 2            # собака лает, если кто-то закончил фазу в стольких шагах от будки
 const TASK_WORK := 1      # обряд — столько ходов подряд стоять у камня с приказом ritual; каждый ход слышно
@@ -70,7 +70,7 @@ const TIME := {
 	"dusk": {lamp = 0, sight = 0, voice = 0.0},
 	"night": {lamp = -1, sight = -1, voice = -0.2},
 }
-const WEATHERS := ["ясно", "туман", "дождь", "листва", "вороны", "гроза"]
+const WEATHERS := ["ясно", "дымка", "дождь", "листва", "вороны", "гроза"]
 const DIRS := {Vector2i(0, -1): "на севере", Vector2i(0, 1): "на юге", Vector2i(1, 0): "на востоке", Vector2i(-1, 0): "на западе"}
 const WIND_NAMES := {Vector2i(0, 1): "с севера", Vector2i(0, -1): "с юга", Vector2i(-1, 0): "с востока", Vector2i(1, 0): "с запада"}
 
@@ -321,7 +321,7 @@ func place_zone() -> void:
 
 
 func lamp_radius(p: Dictionary) -> int:
-	var fog := -1 if weather == "туман" else 0
+	var fog := -1 if weather == "дымка" else 0
 	var outside := 2 if zone_active() and not in_zone(p.pos) else 0      # в тумане за кругом фонарь почти не светит
 	return maxi(1, LAMP_RADIUS + TIME[time_of_day].lamp + fog + p.lamp_bonus + (1 if p.oil_round == current_round() else 0) - dim() - outside)
 
@@ -332,7 +332,7 @@ func dim() -> int:
 
 
 func sense_radius(p: Dictionary) -> int:
-	return maxi(1, SENSE_BASE + p.sense - (1 if weather == "туман" else 0))
+	return maxi(1, SENSE_BASE + p.sense - (1 if weather == "дымка" else 0))
 
 
 func track_sight(p: Dictionary) -> int:
@@ -976,7 +976,7 @@ func _roll(p: Dictionary, act: String, mode: String, pos: Vector2i) -> String:
 
 ## Тепло: огонь греет (и выдаёт), стог укрывает, чистое поле студит. Окоченевший медленнее, без рывка и дрожит — слышно.
 func _warmth(h: Dictionary) -> void:
-	var wet := weather in ["дождь", "гроза", "туман"]
+	var wet := weather in ["дождь", "гроза", "дымка"]
 	var cell := grid.get_cell(h.pos)
 	if tasks.any(func(t): return t.done and Grid.dist(t.pos, h.pos) <= FIRE_WARM):
 		h.warmth = mini(WARMTH, h.warmth + 2)

@@ -632,7 +632,7 @@ func t_weather() -> void:
 		m.add_player("H", Match.Role.HIDER, Vector2i(10, 10))
 		return m
 	var clear: Match = mk.call("ясно")
-	var fog: Match = mk.call("туман")
+	var fog: Match = mk.call("дымка")
 	ok(fog.lamp_radius(fog.players.S) == clear.lamp_radius(clear.players.S) - 1, "туман: фонарь −1")
 	ok(fog.sense_radius(fog.players.H) == clear.sense_radius(clear.players.H) - 1, "туман: чутьё −1")
 	var rain: Match = mk.call("дождь")
