@@ -65,7 +65,11 @@ void fragment() {
 	c = mix(c, fog_col, clamp(fog(mp / unit), 0.0, 1.0));
 
 	float d = distance(mp, center_px);
-	c = mix(c, shade, dark * smoothstep(R * 0.733, R * 1.533, d));
+	c = mix(c, shade, dark * smoothstep(R * (lantern > 0.5 ? 0.733 : 0.95), R * 1.533, d));
+	if (lantern < 0.5) {     // прятун: глаза привыкли к темноте — свой круг чутья светлее и чётче, а не «за краем карты»
+		float k = 1.0 - smoothstep(R * 0.7, R * 1.15, d);
+		c = mix(c, c * 1.28 + vec3(0.03, 0.035, 0.045), k * (0.5 + 0.5 * dark));
+	}
 
 	if (veil > 0.5) {
 		float g = dot(c, vec3(0.2126, 0.7152, 0.0722));

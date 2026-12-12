@@ -16,7 +16,7 @@ func _init() -> void:
 	if args.size() > 2:                 # третий аргумент — только карта K из пула
 		Game.build_match(1)
 		Game.MAPS = [Game.MAPS[int(args[2])]]
-	var st := {seeker_wins = 0, task_wins = 0, victim_wins = 0, encounters = 0, caught = 0, stunned = 0, escaped = 0,
+	var st := {reasons = {}, seeker_wins = 0, task_wins = 0, victim_wins = 0, encounters = 0, caught = 0, stunned = 0, escaped = 0,
 		by_hider = 0, spirit_lost = 0, searches = 0, search_hits = 0, snared = 0, sprints = 0, zero_enc = 0,
 		turns = 0, seen_turns = 0, seeker_turns = 0, band = {"рядом": 0, "близко": 0, "далеко": 0}, tasks = 0, items_bought = 0, fires = 0, fires_ok = 0, capped = 0, lens = [], rolls = {}, rescues = 0, frozen = 0, fog = 0, fog_warn = 0, doused = 0, forks = 0, douse_wins = 0}
 	var by_w := {}
@@ -65,6 +65,8 @@ func _init() -> void:
 						m.submit(p.id, {})
 		st.capped += 1 if m.turn >= Match.MAX_TURNS else 0
 		st.lens.append(m.turn)
+		var rk: String = m.win_reason.split(",")[0].substr(0, 28)
+		st.reasons[rk] = st.reasons.get(rk, 0) + 1
 		if m.turn >= Match.MAX_TURNS:
 			var hs: Array = m.players.values().filter(func(q): return q.role == Match.Role.HIDER).map(func(q): return "%s%s%s%s" % [q.id, q.pos, "*" if q.caught else "", "H" if q.hidden else ""])
 			var ss: Array = m.players.values().filter(func(q): return q.role == Match.Role.SEEKER).map(func(q): return "%s%s sp%d st%d" % [q.id, q.pos, q.spirit, q.stunned])
@@ -112,6 +114,7 @@ func _init() -> void:
 	print("выручили из клети %.2f · окоченевших ходов %.2f за партию" % [float(st.rescues) / n, float(st.frozen) / n])
 	st.lens.sort()
 	print("длина партии: медиана %d · 90%% до %d · самая долгая %d ходов" % [st.lens[n / 2], st.lens[n * 9 / 10], st.lens[-1]])
+	print("причины: ", st.reasons)
 	print("ранние (до 12-го хода): %d · 40+ ходов: %d" % [st.lens.filter(func(x): return x <= 12).size(), st.lens.filter(func(x): return x >= 40).size()])
 	print("броски: ", st.rolls)
 	print("туман: выходов за круг %.2f · забрал %.2f за партию" % [float(st.fog_warn) / n, float(st.fog) / n])
@@ -122,4 +125,6 @@ func _init() -> void:
 
 
 func _make(sd: int, weather := "") -> Match:
-	return Game.build_match(sd, "dusk", "team", weather)
+	var args := OS.get_cmdline_user_args()
+	var hn := int(args[args.find("hiders") + 1]) if args.has("hiders") else 3
+	return Game.build_match(sd, "dusk", "team", weather, {}, hn)

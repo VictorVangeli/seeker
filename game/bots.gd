@@ -123,10 +123,11 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator, advise
 			best = c
 	# у камня и угрозы рядом нет — вести обряд (весь ход стоя на месте)
 	if me.relic <= 0 and open_tasks.has(me.pos) and not danger:
-		return {move = me.pos, dig = true, on_found = order.on_found, why = "обшарить тайник — без свечи камень не зажечь"}
+		return {move = me.pos, dig = true, mode = "rake" if v.band == "далеко" else "feel", on_found = order.on_found, why = "обшарить тайник — без свечи камень не зажечь"}
 	if me.relic > 0 and open_tasks.has(me.pos) and not danger and m.tasks.any(func(t): return t.pos == me.pos and (t.by == "" or t.by == id)):
 		order.move = me.pos
 		order.ritual = true
+		order.mode = "calm"     # искатель далеко — громко и наверняка; рядом — шёпотом, с риском
 		order.why = "зажечь камень: %d хода продержится — +%d и круг раздвинется" % [Match.HOLD, Match.PTS.holy]
 		return order
 	order.move = best

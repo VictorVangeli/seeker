@@ -20,8 +20,10 @@ const ENDGAME := 38        # с этого хода туман дожимает 
 const ENDGAME_STEP := 3
 const ZONE_GROW := 3       # каждый горящий и освящённый камень расширяет круг на 1 и тянет его к себе — не больше чем на столько
 const WIN_SCORE := 15      # гонка очков: первый набравший побеждает; 15 — три освящения сами решают партию
-const PTS := {catch = 3, douse = 4, holy = 5, spirit = 1, fog = 1, rescue = 1, broken = 2}
+const PTS := {catch = 3, douse = 4, holy = 6, spirit = 1, fog = 1, rescue = 1, broken = 2}
+const STONE_SENSE := 3     # прятун узнаёт камень, только подойдя на 3 клетки: место обряда надо найти («Чутьё» ведёт)
 const MAX_FIRES := 2       # одновременно горят не больше двух огней: развилка — да, тройной залп — нет
+const DAWN := 60           # рассвет: финальный круг уже давно сжат — побеждает тот, кто впереди по очкам
 const BROKEN := 3          # сломленный искатель столько ходов оглушён у клети   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
 const ROUND_LEN := 3
 ## Круг тумана: до ZONE_START — тумана нет (разведка); потом круг во всю карту и сужается равномерно,
@@ -44,20 +46,29 @@ const MODES := {
 		{id = "run", name = "Сбить на бегу", stat = "agility", dc = 10, text = "дошли этим ходом: провал — огонь горит, обожглись"},
 		{id = "stomp", name = "Затоптать", stat = "", dc = 0, text = "стоите у огня с начала хода: наверняка, камень не зажечь дольше"},
 	],
+	ritual = [
+		{id = "calm", name = "Шёпотом", stat = "agility", dc = 5, text = "тихо; провал — огонь не занялся, попробуйте ещё раз"},
+		{id = "loud", name = "Во весь голос", stat = "", dc = 0, text = "огонь займётся наверняка, но искатель услышит, где вы"},
+	],
+	dig = [
+		{id = "feel", name = "Ощупью", stat = "agility", dc = 5, text = "тихо; провал — можно пропустить свечу"},
+		{id = "rake", name = "Перерыть", stat = "", dc = 0, text = "найдёте наверняка, но шумно — искатель слышит"},
+	],
+	spot = [{id = "spot", name = "Заметить силок", stat = "agility", dc = 15, text = "успех — силок замечен и снят"}],
+	dodge = [{id = "dodge", name = "Увернуться от капкана", stat = "agility", dc = 11, text = "успех — капкан не захлопнулся"}],
 	rescue = [
 		{id = "sneak", name = "Тихо отпереть", stat = "agility", dc = 11, text = "искатель не узнает; провал — клеть не поддалась"},
 		{id = "break", name = "Выломать", stat = "strength", dc = 7, text = "почти наверняка, но искатель слышит, где вы"},
 	],
 }
 const RESCUE_SAFE := 4     # искатель дальше от клети — выручают без броска
-const RESPAWN := 4         # пойманный прятун через столько ходов возвращается из тумана у края круга — без свечи
 const ZONE_WARN := 3       # сужение объявляют за столько ходов: на карте виден будущий круг
 const RELOCATE := 1
 const TASKS_TO_WIN := 3     # столько камней нужно освятить
 const SEAL := 2            # потушенный камень столько ходов нельзя зажечь
 const ECHO := 2             # развилка: камень, зажжённый, пока горит другой (не ближе ECHO_APART), освятится на столько ходов быстрее
 const ECHO_APART := 9       # шагов пути (брод — 3, кроны и бурелом — 2, обход изб и реки считается): ~3 хода искателя
-const HOLD := 7            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
+const HOLD := 6            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
 const RELICS := 9          # свечей-реликвий в тайниках; без свечи обряд не начать
 const BARK := 2            # собака лает, если кто-то закончил фазу в стольких шагах от будки
 const TASK_WORK := 1      # обряд — столько ходов подряд стоять у камня с приказом ritual; каждый ход слышно
@@ -201,7 +212,7 @@ func scout() -> void:
 				var c := Vector2i(x, y)
 				if Grid.dist(c, p.pos) <= r and grid.inside(c):
 					ex[c] = true
-					if shops.has(c) or tasks.any(func(t): return t.pos == c):
+					if shops.has(c) or tasks.any(func(t): return t.pos == c) and (p.role == Role.SEEKER or Grid.dist(c, p.pos) <= STONE_SENSE):
 						kn[c] = true
 
 
@@ -726,7 +737,14 @@ func _resolve_hiders() -> void:
 			crows.append({pos = h.pos, turn = turn + 1})
 		if o.get("dig", false):
 			var hit: Array = relics.filter(func(x): return x.pos == h.pos)
-			if hit.is_empty():
+			var dmode: String = o.get("mode", "feel") if o.get("mode", "") in ["feel", "rake"] else "feel"
+			var dt := _roll(h, "dig", dmode, h.pos)
+			if dmode == "rake" or dt == "fumble":
+				noises.append({pos = h.pos, turn = turn + 1})
+				alarms.append({pos = h.pos, turn = turn + 1, owner = "*", kind = "dig"})
+			if dt in ["fail", "fumble"]:
+				events.append("%s шарил в тайнике — ничего не нащупал" % h.id)       # свеча могла остаться: пусто не отмечаем
+			elif hit.is_empty():
 				dug.append({pos = h.pos, turn = turn})
 				events.append("%s искал тайник — пусто" % h.id)
 			else:
@@ -744,6 +762,9 @@ func _resolve_hiders() -> void:
 			var reach: int = players[t.owner].trap_reach if players.has(t.owner) else 0
 			if route.any(func(c): return Grid.dist(c, t.pos) <= reach):
 				traps.erase(t)
+				if _roll(h, "dodge", "dodge", t.pos) in ["success", "crit"]:
+					events.append("%s увернулся от капкана" % h.id)
+					continue
 				alarms.append({pos = h.pos, turn = turn + 1, owner = t.owner, kind = "trap"})
 				if players.has(t.owner):
 					players[t.owner].coins += 1
@@ -764,6 +785,15 @@ func _resolve_hiders() -> void:
 				t.by = h.id
 				t.work += 1
 				noises.append({pos = h.pos + Vector2i(rng.randi_range(-1, 1), rng.randi_range(-1, 1)), turn = turn + 1})
+				var rmode: String = o.get("mode", "calm") if o.get("mode", "") in ["calm", "loud"] else "calm"
+				var rt := _roll(h, "ritual", rmode, t.pos)
+				if rmode == "loud" or rt in ["partial", "fumble"]:      # громко — искатель знает, где обряд
+					alarms.append({pos = t.pos, turn = turn + 1, owner = "*", kind = "ritual"})
+				if rt in ["fail", "fumble"]:
+					t.work = 0
+					t.by = ""
+					events.append("%s: огонь не занялся" % h.id)
+					continue
 				if t.work >= TASK_WORK:
 					var echo: bool = tasks.any(func(x): return x != t and x.done and not x.holy and grid.travel(x.pos, t.pos) >= ECHO_APART)
 					t.done = true
@@ -832,8 +862,14 @@ func _resolve_seekers() -> void:
 			var hit: Array = snares.filter(func(n): return n.pos == route[i])
 			if not hit.is_empty():
 				snares.erase(hit[0])
+				var st := _roll(s, "spot", "spot", route[i])
+				if st in ["success", "crit"]:
+					events.append("%s заметил силок и снял его" % s.id)
+					continue
 				route = route.slice(0, i + 1)
-				s.snared = 2
+				s.snared = 1 if st == "partial" else 2
+				if st == "fumble":
+					s.stunned = maxi(s.stunned, 1)
 				events.append("%s попал в силок" % s.id)
 				break
 			if _active(Role.HIDER).any(func(h): return not h.hidden and Grid.dist(h.pos, route[i]) <= 1):
@@ -934,7 +970,7 @@ func _end_turn() -> void:
 			h.hidden = false
 			h.stamina = maxi(0, h.stamina - 2)
 			alarms.append({pos = h.pos, turn = turn + 1, owner = "*", kind = "zone"})
-			if h.fog >= 2:                           # второй ход подряд за кругом — туман забирает (вернётся позже)
+			if h.fog >= 2:                           # второй ход подряд за кругом — туман забирает в клеть
 				h.caught = true
 				h.caught_turn = turn
 				if h.relic > 0:
@@ -961,12 +997,14 @@ func _end_turn() -> void:
 				events.append("%s в тумане за кругом" % s.id)
 		else:
 			s.fog = 0
-	if _active(Role.HIDER).is_empty():
+	if _active(Role.HIDER).is_empty():          # сами из клети не возвращаются: всех поймал — победа
 		_finish(Role.SEEKER, "пойманы все прятуны")
 	elif maxi(score[Role.SEEKER], score[Role.HIDER]) >= WIN_SCORE and score[Role.SEEKER] != score[Role.HIDER]:
 		# дошли до цели — побеждает тот, кто впереди; равный счёт на финише — играют дальше до первого перевеса
 		var w := Role.SEEKER if score[Role.SEEKER] > score[Role.HIDER] else Role.HIDER
 		_finish(w, ("искатель набрал %d очков" if w == Role.SEEKER else "прятуны набрали %d очков") % score[w])
+	elif turn >= DAWN:          # рассвет: туман сжат до точки — решает счёт; ничья — прятуны дожили до утра
+		_finish(Role.SEEKER if score[Role.SEEKER] > score[Role.HIDER] else Role.HIDER, "рассвет, счёт %d : %d" % [score[Role.SEEKER], score[Role.HIDER]])
 	elif turn >= MAX_TURNS:
 		var sw: bool = score[Role.SEEKER] >= score[Role.HIDER]     # предохранитель: ничья — искателю
 		_finish(Role.SEEKER if sw else Role.HIDER, "%d-й ход, счёт %d : %d" % [MAX_TURNS, score[Role.SEEKER], score[Role.HIDER]])
@@ -987,7 +1025,6 @@ func _end_turn() -> void:
 					time_of_day = "night"
 					events.append("стемнело: фонарь светит ближе, следы хуже видно")
 		_rescue()
-		_respawn()
 		if weather == "гроза" and rng.randf() < 0.3:
 			flash = turn
 			events.append("молния осветила всю округу")
@@ -1122,34 +1159,6 @@ func _rescue() -> void:
 		h.warmth = WARMTH / 2
 		score[Role.HIDER] += PTS.rescue
 		events.append("%s выручил %s из клети" % [r.id, h.id])
-
-
-## Пойманные прятуны возвращаются: в круге, как можно дальше от искателей. Игра идёт до счёта, а не до последнего прятуна.
-func _respawn() -> void:
-	for h in players.values():
-		if h.role != Role.HIDER or not h.caught or turn - h.get("caught_turn", turn) < RESPAWN:
-			continue
-		var best: Vector2i = h.pos
-		var bd := -1.0
-		for y in grid.h:
-			for x in grid.w:
-				var c := Vector2i(x, y)
-				if not grid.passable(c) or grid.get_cell(c) == Grid.Cell.FORD or not in_zone(c) or players.values().any(func(q): return not q.caught and q.pos == c):
-					continue
-				var d := 99.0
-				for s in _active(Role.SEEKER):
-					d = minf(d, Grid.dist(c, s.pos))
-				d += rng.randf()
-				if d > bd:
-					bd = d
-					best = c
-		h.caught = false
-		h.pos = best
-		h.fog = 0
-		h.hidden = false
-		h.stamina = STAMINA
-		h.warmth = WARMTH / 2
-		events.append("%s вернулся из тумана" % h.id)
 
 
 func _new_round() -> void:
@@ -1311,6 +1320,14 @@ func voices_for(id: String) -> Array:
 				out.append({skill = "Чутьё", sure = true, text = "Свеча прямо здесь — ищите тайник (G)."})
 			else:
 				out.append({skill = "Чутьё", sure = dd <= 2, text = ("Тайник со свечой %s, совсем рядом." if dd <= 2 else ("Где-то %s пахнет воском…" if dd <= 5 else "Далеко %s еле слышен воск…")) % DIRS[direction(me.pos, near.pos)]})
+		var hidden_stones: Array = tasks.filter(func(t): return not t.done and not t.holy and not is_known(Role.HIDER, t.pos))
+		if me.relic > 0 and not hidden_stones.is_empty():        # со свечой «Чутьё» ведёт к неразведанному камню
+			var ns: Dictionary = hidden_stones[0]
+			for t in hidden_stones:
+				if Grid.dist(t.pos, me.pos) < Grid.dist(ns.pos, me.pos):
+					ns = t
+			var sd: int = Grid.dist(ns.pos, me.pos)
+			out.append({skill = "Чутьё", sure = sd <= 4, text = ("Камень гудит %s, близко." if sd <= 4 else "Далеко %s гудит камень…") % DIRS[direction(me.pos, ns.pos)]})
 		for b in barks.filter(func(x): return x.turn >= turn - 1 and x.role == Role.SEEKER):
 			out.append({skill = "Слух", sure = true, text = "Собака лает на искателя у будки %s." % DIRS[direction(me.pos, b.pos)]})
 		for sg in signals.filter(func(x): return x.turn == turn):

@@ -797,7 +797,7 @@ func t_stones() -> void:
 	ok(r.submit("H", {ritual = true}).contains("свеча"), "без свечи обряд не начать")
 	r.relics = [{pos = Vector2i(10, 9)}]
 	ok(r.voices_for("H").any(func(x): return x.skill == "Чутьё" and x.sure and x.text.contains(Match.DIRS[Vector2i(0, -1)])), "чутьё ведёт к тайнику")
-	r.submit("H", {move = Vector2i(10, 8), dig = true})
+	r.submit("H", {move = Vector2i(10, 8), dig = true, mode = "rake"})
 	r.submit("S", {})
 	ok(r.players.H.relic == 0 and r.view_for("H").dug == [Vector2i(10, 8)], "пустой поиск отмечается у прятунов")
 	ok(r.view_for("S").dug.is_empty(), "искатель не видит поисков")
