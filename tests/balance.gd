@@ -112,6 +112,7 @@ func _init() -> void:
 	print("выручили из клети %.2f · окоченевших ходов %.2f за партию" % [float(st.rescues) / n, float(st.frozen) / n])
 	st.lens.sort()
 	print("длина партии: медиана %d · 90%% до %d · самая долгая %d ходов" % [st.lens[n / 2], st.lens[n * 9 / 10], st.lens[-1]])
+	print("ранние (до 12-го хода): %d · 40+ ходов: %d" % [st.lens.filter(func(x): return x <= 12).size(), st.lens.filter(func(x): return x >= 40).size()])
 	print("броски: ", st.rolls)
 	print("туман: выходов за круг %.2f · забрал %.2f за партию" % [float(st.fog_warn) / n, float(st.fog) / n])
 	print("задач за партию %.2f · покупок %.2f · средняя длина %.1f хода" % [float(st.tasks) / n, float(st.items_bought) / n, float(st.turns) / n])

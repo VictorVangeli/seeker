@@ -405,6 +405,31 @@ static func tree_crowns() -> Array:
 
 # ---------- панель: текст и кнопки ----------
 
+## Дизайн-система HUD: одна карточка на всё — тёмная подложка, тонкая рамка, цветная кромка слева по смыслу.
+## Шрифты: заголовок — книжный 15, текст — 12, подпись — 11. Отступ 8, скругление 3.
+const PANEL_BG := Color(0.07, 0.064, 0.05, 0.88)
+const PANEL_LINE := Color(0.85, 0.7, 0.42, 0.22)
+const PAD := 8
+
+
+func _card_style(accent := Color(0, 0, 0, 0), pad := PAD, bg := PANEL_BG) -> StyleBoxFlat:
+	var s := _box(bg, PANEL_LINE, pad)
+	s.set_corner_radius_all(3)
+	if accent.a > 0:
+		s.border_width_left = 2
+		s.border_color = PANEL_LINE
+		s.border_blend = false
+	return s
+
+
+func _accent_style(accent: Color, pad := PAD) -> StyleBoxFlat:     # рамка тонкая, кромка слева — цветом смысла
+	var s := _card_style(Color(0, 0, 0, 0), pad)
+	s.set_border_width_all(0)
+	s.border_width_left = 2
+	s.border_color = accent
+	return s
+
+
 func _box(bg: Color, border: Color, pad := 8) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = bg
@@ -469,12 +494,12 @@ void fragment() {
 		r.add_theme_constant_override("shadow_offset_y", 1)
 		parent.add_child(r)
 		return r
-	var card := func(bg := Color(0.075, 0.07, 0.055, 0.86), line := Color(COL.ochre, 0.3)) -> PanelContainer:
+	var card := func(bg := PANEL_BG, line := PANEL_LINE) -> PanelContainer:
 		var pc := PanelContainer.new()
-		var st := _box(bg, line, 14)
+		var st := _box(bg, line, PAD)
 		st.set_corner_radius_all(3)
-		st.shadow_color = Color(0, 0, 0, 0.45)
-		st.shadow_size = 12
+		st.shadow_color = Color(0, 0, 0, 0.35)
+		st.shadow_size = 6
 		pc.add_theme_stylebox_override("panel", st)
 		return pc
 
@@ -502,27 +527,27 @@ void fragment() {
 	ui.top.add_theme_constant_override("separation", 6)
 	ui.top.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(ui.top)
-	ui.phase = rich.call(ui.top, 0.0, false, 20)
+	ui.phase = rich.call(ui.top, 0.0, false, 17)
 	ui.phase.tooltip_text = "Все отдают приказы тайно и одновременно; ход разыгрывается, когда приказы есть у всех."
 	ui.tbar = Control.new()                 # время на приказ — догорающая свеча
-	ui.tbar.custom_minimum_size = Vector2(170, 24)
+	ui.tbar.custom_minimum_size = Vector2(150, 20)
 	ui.tbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.tbar.draw.connect(_draw_clock)
 	ui.top.add_child(ui.tbar)
 
 	# ===== по центру сверху: счёт гонки и одна строка обстановки =====
 	ui.score_box = VBoxContainer.new()
-	ui.score_box.add_theme_constant_override("separation", 6)
+	ui.score_box.add_theme_constant_override("separation", 4)
 	ui.score_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(ui.score_box)
-	ui.score = rich.call(ui.score_box, 0.0, false, 17)
+	ui.score = rich.call(ui.score_box, 0.0, false, 15)
 	ui.score.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var rule := ColorRect.new()
 	rule.color = Color(COL.ochre, 0.3)
 	rule.custom_minimum_size = Vector2(0, 1)
 	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.score_box.add_child(rule)
-	ui.sub = rich.call(ui.score_box, 0.0, true, 12)
+	ui.sub = rich.call(ui.score_box, 0.0, true, 11)
 	ui.sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 	# ===== справа сверху: ветер и кнопки-ссылки =====
@@ -554,22 +579,22 @@ void fragment() {
 	ui.log_panel.visible = false
 
 	# ===== слева под ходом: шаги к победе =====
-	ui.goal = card.call(Color(0.075, 0.07, 0.055, 0.82), Color(COL.ochre, 0.4))
-	ui.goal.get_theme_stylebox("panel").set_content_margin_all(9)
+	ui.goal = card.call()
+	ui.goal.add_theme_stylebox_override("panel", _accent_style(Color(COL.ochre, 0.8)))
 	ui.goal.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(ui.goal)
-	ui.goal_text = rich.call(ui.goal, 230.0, true, 12)
+	ui.goal_text = rich.call(ui.goal, 210.0, true, 12)
 	ui.goal_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	# ===== по центру под счётом: пояснение механики, впервые встреченной =====
-	ui.tipcard = card.call(Color(0.08, 0.07, 0.05, 0.95), Color(COL.ochre, 0.7))
-	ui.tipcard.get_theme_stylebox("panel").set_content_margin_all(12)
+	ui.tipcard = card.call()
+	ui.tipcard.add_theme_stylebox_override("panel", _accent_style(Color("#9cb8d8")))
 	ui.tipcard.mouse_filter = Control.MOUSE_FILTER_STOP
 	ui.tipcard.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	ui.tipcard.gui_input.connect(func(ev): if ev is InputEventMouseButton and ev.pressed: _close_tip())
 	ui.tipcard.visible = false
 	hud.add_child(ui.tipcard)
-	ui.tip_text = rich.call(ui.tipcard, 300.0, true, 12)
+	ui.tip_text = rich.call(ui.tipcard, 250.0, true, 12)
 	ui.tip_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	# ===== слева под шагами: голоса навыков =====
@@ -592,7 +617,7 @@ void fragment() {
 	lh.add_theme_constant_override("separation", 0)
 	ui.left.add_child(lh)
 	ui.portrait = TextureRect.new()
-	ui.portrait.custom_minimum_size = Vector2(56, 0)
+	ui.portrait.custom_minimum_size = Vector2(46, 0)
 	ui.portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	ui.portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	ui.portrait.clip_contents = true
@@ -605,33 +630,33 @@ void fragment() {
 	lv.add_theme_constant_override("separation", 2)
 	lm.add_child(lv)
 	ui.role = rich.call(lv, 0.0, true, 11)
-	ui.head = rich.call(lv, 0.0, false, 16)
-	ui.dash = rich.call(lv, 210.0, true, 11)
+	ui.head = rich.call(lv, 0.0, false, 14)
+	ui.dash = rich.call(lv, 190.0, true, 11)
 
 	# ===== справа снизу: приказ одной фразой, действия ссылками, большая кнопка =====
 	ui.mid = card.call()
-	ui.mid.get_theme_stylebox("panel").set_content_margin_all(8)
+	ui.mid.get_theme_stylebox("panel").set_content_margin_all(PAD)
 	hud.add_child(ui.mid)
 	ui.bar = ui.mid
 	var mh := BoxContainer.new()         # на узком экране — столбцом: кнопка хода под действиями
-	mh.add_theme_constant_override("separation", 18)
+	mh.add_theme_constant_override("separation", 12)
 	ui.mid.add_child(mh)
 	ui.mid_box = mh
 	var ov := VBoxContainer.new()
 	ov.add_theme_constant_override("separation", 3)
 	ov.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mh.add_child(ov)
-	ui.hint = rich.call(ov, 300.0, true, 12)
+	ui.hint = rich.call(ov, 300.0, true, 11)
 	var oh := HBoxContainer.new()
 	oh.add_theme_constant_override("separation", 10)
 	ov.add_child(oh)
 	ui.order_icon = TextureRect.new()
-	ui.order_icon.custom_minimum_size = Vector2(26, 26)
+	ui.order_icon.custom_minimum_size = Vector2(22, 22)
 	ui.order_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	ui.order_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	ui.order_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	oh.add_child(ui.order_icon)
-	ui.order = rich.call(oh, 260.0, false, 15)
+	ui.order = rich.call(oh, 260.0, false, 14)
 	ui.order.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var acts := HFlowContainer.new()
 	acts.add_theme_constant_override("h_separation", 2)
@@ -665,12 +690,12 @@ void fragment() {
 	ui.go_box = ui.mid
 	ui.go = _link(mh, "Отдать приказ", "Enter", _confirm, "Отдать приказ. Все отдают приказы тайно и одновременно; когда приказы есть у всех — ход разыгрывается разом.")
 	ui.go.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	ui.go.custom_minimum_size = Vector2(152, 36)
+	ui.go.custom_minimum_size = Vector2(136, 32)
 	var gl: Label = ui.go.get_meta("label")
 	ui.go.get_meta("key").add_theme_color_override("font_color", Color(COL.ink, 0.7))
 	ui.go.get_meta("key").get_parent().get_theme_stylebox("panel").border_color = Color(COL.ink, 0.45)
 	gl.add_theme_font_override("font", font)
-	gl.add_theme_font_size_override("font_size", 16)
+	gl.add_theme_font_size_override("font_size", 14)
 	for st_name in ["normal", "hover", "pressed", "disabled"]:
 		var gs := _box({"normal": Color("#d9b46a"), "hover": Color("#e8c47a"), "pressed": Color("#c9a35a"), "disabled": Color(1, 1, 1, 0.06)}[st_name], Color("#f3dc9c") if st_name != "disabled" else Color(COL.muted, 0.3), 10)
 		gs.set_corner_radius_all(3)
@@ -684,16 +709,18 @@ void fragment() {
 		return pc
 
 	# плашка тревоги
-	toast = panel.call(Color(0.09, 0.06, 0.05, 0.94), Color("#e0603a"), 8)
+	toast = panel.call(PANEL_BG, PANEL_LINE, 6)
+	toast.add_theme_stylebox_override("panel", _accent_style(Color("#e0603a"), 6))
 	var tl := Label.new()
 	tl.add_theme_color_override("font_color", Color("#ff9a7a"))
-	tl.add_theme_font_size_override("font_size", 16)
+	tl.add_theme_font_override("font", font_ui)
+	tl.add_theme_font_size_override("font_size", 13)
 	toast.add_child(tl)
 	toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	toast.modulate.a = 0.0
 
 	tip = PanelContainer.new()
-	tip.add_theme_stylebox_override("panel", _box(Color(0.08, 0.075, 0.06, 0.92), Color(COL.ochre, 0.5), 8))
+	tip.add_theme_stylebox_override("panel", _card_style(Color(0, 0, 0, 0), PAD, Color(0.07, 0.064, 0.05, 0.95)))
 	tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tip.theme = theme
 	tip_text = RichTextLabel.new()
@@ -715,7 +742,7 @@ void fragment() {
 	add_child(flash_rect)
 	banner = Label.new()
 	banner.theme = theme
-	banner.add_theme_font_size_override("font_size", 22)
+	banner.add_theme_font_size_override("font_size", 18)
 	banner.add_theme_color_override("font_color", COL.paper)
 	banner.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
 	banner.add_theme_constant_override("outline_size", 8)
@@ -900,7 +927,7 @@ func _place_hud() -> void:
 	ui.right.reset_size()
 	ui.right.position = Vector2(vs.x - ui.right.size.x - mg, ui.sys.position.y + ui.sys.size.y + 10)
 	ui.tipcard.reset_size()
-	ui.tipcard.position = Vector2(vs.x - ui.tipcard.size.x - 16, 178)      # справа, под объявлениями: центр карты свободен
+	ui.tipcard.position = Vector2(vs.x - ui.tipcard.size.x - mg, ui.right.position.y + (ui.right.size.y + 8 if ui.mini_panel.visible or ui.log_panel.visible else 0.0))   # справа под ссылками: центр карты свободен
 	ui.goal.reset_size()
 	ui.goal.position = Vector2(mg, maxf(ui.top.position.y + ui.top.size.y, ui.score_box.position.y + ui.score_box.size.y) + 10)
 	ui.goal.visible = not narrow
@@ -909,7 +936,7 @@ func _place_hud() -> void:
 	# низ: герой слева, приказ справа; на узком экране приказ во всю ширину, герой над ним
 	ui.portrait.visible = not narrow
 	ui.mid_box.vertical = narrow
-	ui.mid_box.add_theme_constant_override("separation", 10 if narrow else 18)
+	ui.mid_box.add_theme_constant_override("separation", 10 if narrow else 12)
 	for b in ui.links:                    # на телефоне клавиш нет — рамки с клавишами прячем
 		if b.has_meta("key") and not b.has_meta("gain"):
 			b.get_meta("key").get_parent().visible = not narrow
@@ -919,7 +946,7 @@ func _place_hud() -> void:
 	_link_set(ui.again, "↻" if narrow else "Заново")
 	var hero_w: float = 0.0 if narrow else ui.left.get_combined_minimum_size().x
 	var w: float = vs.x - 2 * mg if narrow else minf(580.0, vs.x - hero_w - 3 * mg)
-	ui.go.custom_minimum_size = Vector2(w - 28, 36) if narrow else Vector2(152, 36)
+	ui.go.custom_minimum_size = Vector2(w - 28, 34) if narrow else Vector2(136, 32)
 	ui.hint.custom_minimum_size.x = w - 28 if narrow else w - ui.go.custom_minimum_size.x - 60
 	ui.order.custom_minimum_size.x = ui.hint.custom_minimum_size.x - 40
 	ui.mid.reset_size()
@@ -1082,6 +1109,7 @@ static func build_match(seed_value: int, time := "dusk", mode := "team", weather
 	mm.set_shop(far[r.randi() % far.size()], Match.Role.HIDER)
 	mm.set_flags(flags)
 	mm.scout()
+	mm.cache_views = true          # взгляд пересчитывается только после приказа или встречи
 	return mm
 
 
@@ -1441,6 +1469,8 @@ func _humanize(e: String) -> Dictionary:
 		return {text = "Погода сменилась: %s." % WEATHER_TEXT.get(e.get_slice(": ", 1), e.get_slice(": ", 1)), icon = "≈", col = COL.rust}
 	if e.begins_with("стемнело"):
 		return {text = "Стемнело: фонарь светит ближе, следы видно хуже — прятунам легче, искателю — по уликам.", icon = "☾", col = COL.rust}
+	if e.contains("камень не принимает огонь"):
+		return {text = "Камень не принял огонь: одновременно горят не больше %d. Ждите, пока один догорит или погаснет." % Match.MAX_FIRES, icon = "◇", col = COL.rust}
 	if e.contains(" сломлен "):
 		return {text = ("Вы сломлены: %d хода приходите в себя у клети. Прятуны +%d." if seeker else "Искатель сломлен и отступил к клети на %d хода (+%d) — время зажигать!") % [Match.BROKEN, Match.PTS.broken], icon = "✦", col = COL.rust}
 	if e.contains(" ранен "):
@@ -1598,7 +1628,7 @@ func _rules_text() -> String:
 		t = "[font_size=22]Вы — прятун %s «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [viewer, kit.name, kit.text]
 		t += "[b]Цель:[/b] первыми набрать %d очков: освятить камень — +%d, отнять у искателя дух — +%d. Искатель получает +%d за пойманного и +%d за потушенный огонь. Таймера нет: круг тумана поднимается на %d-м ходу во всю карту и сжимается по клетке за ход — следующий край виден пунктиром. Кто закончил ход за кругом — виден искателю и теряет 2 силы; второй ход подряд — туман забирает (+%d искателю), через %d хода вы вернётесь без свечи. Финальный круг всегда накрывает камень.\n\n[b]Выживание.[/b] [color=#9cb8d8]Тепло[/color]: в чистом поле оно уходит (в дождь, грозу и дымку — каждый ход), в стогу возвращается, у горящего огня — быстрее всего, но огонь видят все. Окоченели — идёте медленнее, без рывка, и искатель слышит дрожь. [color=#b2553f]Рана[/color]: ушли от искателя — %d хода кровь оставляет след везде, даже в стогу. [b]Клеть[/b]: пойманного уводят в клеть у старта искателя; закончите ход рядом с ней — выручите товарища (+%d), иначе он вернётся сам через %d хода. Пустой стог после обыска разворошён — укрытий становится меньше. [b]Кубик[/b]: выручка рядом с искателем — бросок: «тихо отпереть» (ловкость) он не услышит, «выломать» (сила) почти наверняка, но шумно. [b]Огни раздвигают туман[/b]: каждый горящий и освящённый камень расширяет круг и тянет его к себе — зажигайте, чтобы жить дольше. Лимита ходов нет.\n\n" % [Match.WIN_SCORE, Match.PTS.holy, Match.PTS.spirit, Match.PTS.catch, Match.PTS.douse, Match.ZONE_START, Match.PTS.fog, Match.RESPAWN, Match.WOUND, Match.PTS.rescue, Match.RESPAWN]
 		t += "[b]Свеча:[/b] без неё обряд не начать. Свечи спрятаны в тайниках — стогах, буреломе, под кронами. Встаньте туда и «Искать свечу» (G). «Чутьё» подсказывает, где пахнет воском; пустые тайники отмечаются. Пойманный роняет свечу.\n\n"
-		t += "[b]Обряд:[/b] со свечой у камня — «Обряд» (E). Камень загорится и будет гореть %d хода: огонь виден искателю сквозь туман, и он может его потушить. Догорел — камень освящён навсегда. Отвлекайте искателя от горящих камней.\n\n" % Match.HOLD
+		t += "[b]Обряд:[/b] со свечой у камня — «Обряд» (E). Камень загорится и будет гореть %d хода (одновременно горят не больше двух огней): огонь виден искателю сквозь туман, и он может его потушить. Догорел — камень освящён навсегда. Отвлекайте искателя от горящих камней.\n\n" % Match.HOLD
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом. Искатель не знает, куда вы пойдёте, — но и вы не знаете, куда он.\n\n"
 		t += "[b]Прятаться:[/b] в стогу «Спрятаться» (Z) — невидимы даже в свете фонаря, но искатель может обыскать стог. В деревьях следов нет.\n\n"
 		t += "[b]Страх[/b] — ваш круг близости: чем ближе искатель, тем теснее и краснее. «Дым» значит, что вы с подветренной стороны и он вас не учует.\n\n"
@@ -1749,9 +1779,8 @@ func _draw_dice() -> void:
 		var sz := 44.0
 		var md: Dictionary = Match.mode_info(r.act, r.mode)
 		var plate := Rect2(c + Vector2(-34, -sz * 1.25), Vector2(250, sz * 1.25))     # плашка над героем: кубик слева, итог справа
-		var sb := _box(Color(0.06, 0.055, 0.045, 0.92 * fade), Color(tc if not rolling else COL.ochre, 0.7 * fade), 0)
-		sb.set_corner_radius_all(4)
-		sb.set_border_width_all(1)
+		var sb := _accent_style(Color(tc if not rolling else COL.ochre, fade), 0)
+		sb.bg_color = Color(PANEL_BG, PANEL_BG.a * fade)
 		hud.draw_style_box(sb, plate)
 		var dc: Vector2 = plate.position + Vector2(30, plate.size.y / 2)
 		hud.draw_set_transform(dc, ang, Vector2.ONE)
@@ -2230,16 +2259,13 @@ func _update_ui() -> void:
 			continue
 		said[vo.text] = true
 		var pc := PanelContainer.new()
-		var st := _box(Color(0.075, 0.07, 0.055, 0.72), COL.ochre if vo.sure else Color(COL.muted, 0.35), 6)
-		st.set_corner_radius_all(3)
-		st.set_border_width_all(0)
-		st.border_width_left = 2
+		var st := _accent_style(COL.ochre if vo.sure else Color(COL.muted, 0.5), 6)
 		pc.add_theme_stylebox_override("panel", st)
 		var r := RichTextLabel.new()
 		r.bbcode_enabled = true
 		r.fit_content = true
 		r.scroll_active = false
-		r.custom_minimum_size.x = 210
+		r.custom_minimum_size.x = 196
 		r.add_theme_font_override("normal_font", font_ui)
 		r.add_theme_font_size_override("normal_font_size", 11)
 		r.text = "[font_size=9][color=#%s]%s[/color][/font_size]  [color=%s]%s[/color]" % [("d9a64a" if vo.sure else "9a9078"), vo.skill.to_upper(), "#f3d9a0" if vo.sure else "#cfc5aa", vo.text]
@@ -2510,6 +2536,8 @@ func _cell_info(c: Vector2i) -> String:
 				facts = ["Затоптан: зажечь можно через %d хода." % t.sealed]
 			else:
 				facts = ["Встаньте на камень со свечой и «Обряд» (E): огонь горит %d хода и раздвигает круг тумана. Догорел — +%d прятунам." % [Match.HOLD, Match.PTS.holy]]
+				if v.tasks.filter(func(x): return x.done).size() >= Match.MAX_FIRES:
+					warn.append("Уже горят %d огня — третий не возьмётся, пока один не догорит или не погаснет." % Match.MAX_FIRES)
 	for it in v.intents:
 		if it.pos == c:
 			warn.append("%s идёт зажечь этот камень (~%d хода) — ваш огонь лучше в %d+ шагах пути отсюда: развилка." % [it.id, it.eta, Match.ECHO_APART])
@@ -2943,6 +2971,7 @@ func _draw_pointers() -> void:
 		var head := ""
 		var col := COL.ochre
 		var sub := ""
+		var plan := ""
 		if seeker:                     # одна подпись у огня: срок, путь и риск — из view, как в правилах
 			head = "Дойти за %d · до освящения %d" % [t.eta, t.burn] if t.eta > 0 else "Вы у огня · до освящения %d" % t.burn
 			if t.eta > t.burn:
@@ -2955,32 +2984,35 @@ func _draw_pointers() -> void:
 			else:
 				var md: Dictionary = Match.mode_info("douse", "run")
 				sub = "тушить на бегу: погаснет в %d%% случаев" % roundi(100.0 * Match.works_chance(m.roll_bonus(m.players[viewer], md.stat), md.dc))
-			match t.get("plan", ""):          # развилка: оба порядка тушения уже сравнены
-				"first":
-					sub = "сначала этот, потом второй огонь — успеете к обоим"
-					col = Color("#9cc78a")
-				"after":
-					sub = "сначала второй огонь, потом этот — успеете к обоим"
+			match t.get("plan", ""):          # развилка: оба порядка сравнены по настоящим приказам; риск броска — отдельной строкой
+				"first", "after":
+					plan = "сначала этот, потом второй огонь — успеете к обоим" if t.plan == "first" else "сначала второй огонь, потом этот — успеете к обоим"
+					sub = "без бросков — наверняка" if t.odds >= 0.999 else "шанс погасить оба: %d%% (часть — на бегу)" % roundi(100.0 * t.odds)
+					col = Color("#9cc78a") if t.plan == "first" else col
 				"one":
-					sub = "развилка: к обоим не успеть — потушите этот, второй освятится"
+					plan = "развилка: к обоим не успеть — этот потушите, второй освятится"
 					col = Color("#e8c878")
 		else:
 			head = "Освятится через %d" % t.burn
 			sub = ("ваш огонь — " if t.mine else "") + "уводите искателя; второй огонь в %d+ шагах пути — на 2 хода быстрее" % Match.ECHO_APART
-		var tw: float = maxf(font.get_string_size(head, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x, font_ui.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x) + 28
+		var lines: Array = ([plan] if plan != "" else []) + [sub]
+		var tw: float = font.get_string_size(head, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+		for ln in lines:
+			tw = maxf(tw, font_ui.get_string_size(ln, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x)
+		tw += 24
+		var bh: float = 26.0 + 16.0 * lines.size()
 		var left_side: bool = fp.x + C * k * 0.6 + tw > vs.x - 10
 		var bx: float = fp.x - C * k * 0.6 - tw if left_side else fp.x + C * k * 0.6
-		var box := Rect2(Vector2(bx, fp.y - 26), Vector2(tw, 52))
-		var st := _box(Color(0.075, 0.07, 0.055, 0.9), Color(col, 0.55), 0)
-		st.set_border_width_all(0)
+		var box := Rect2(Vector2(bx, fp.y - bh / 2), Vector2(tw, bh))
+		var st := _accent_style(Color(col, 0.8), 0)
 		if left_side:
+			st.border_width_left = 0
 			st.border_width_right = 2
-		else:
-			st.border_width_left = 2
 		hud.draw_style_box(st, box)
 		hud.draw_line(fp + Vector2((-1 if left_side else 1) * C * k * 0.42, 0), Vector2(box.end.x if left_side else box.position.x, fp.y), Color(col, 0.6), 1.0)
-		hud.draw_string(font, box.position + Vector2(14, 22), head, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, col.lightened(0.25))
-		hud.draw_string(font_ui, box.position + Vector2(14, 40), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(COL.paper, 0.85))
+		hud.draw_string(font, box.position + Vector2(12, 19), head, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, col.lightened(0.25))
+		for li in lines.size():
+			hud.draw_string(font_ui, box.position + Vector2(12, 36 + 16 * li), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(COL.paper, 0.9 if li == 0 and plan != "" else 0.72))
 	for it in pts:
 		var sp: Vector2 = board.position + _center(it[0]) * board.scale.x
 		if inset.grow(40).has_point(sp):
@@ -3005,7 +3037,8 @@ func _draw_pointers() -> void:
 				break
 			r.position = (base + along * off).clamp(Vector2(4, 4), vs - r.size - Vector2(4, 4))
 		placed.append(r)
-		var pst := _box(Color(0.075, 0.07, 0.055, 0.88), Color(col, 0.6), 0)
+		var pst := _card_style(Color(0, 0, 0, 0), 0)
+		pst.border_color = Color(col, 0.5)
 		pst.set_corner_radius_all(13)
 		hud.draw_style_box(pst, r)
 		var ac: Vector2 = r.position + Vector2(14, 13)
@@ -3186,7 +3219,8 @@ func _draw_top() -> void:
 		t.draw_rect(pill, Color(0.06, 0.055, 0.045, 0.85))
 		t.draw_rect(pill, Color(COL.ochre, 0.6), false, 1.0)
 		t.draw_string(font_ui, pill.position + Vector2(7, 13), goal.label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#f3e6c4"))
-	var nowp := Time.get_ticks_msec() / 1000.0          # итоги хода: всплывают над героем и тают
+	var nowp := Time.get_ticks_msec() / 1000.0          # итоги хода: всплывают над героем стопкой и тают
+	var stack := 0.0
 	for pp in pops.duplicate():
 		var age: float = nowp - pp.t0
 		if age > 3.4:
@@ -3197,16 +3231,20 @@ func _draw_top() -> void:
 		var k := clampf(age / 0.35, 0.0, 1.0)
 		var fade := 1.0 - clampf((age - 2.6) / 0.8, 0.0, 1.0)
 		var rise := (1.0 - pow(1.0 - k, 3.0)) * C * 0.5
-		var base: Vector2 = disp.get(viewer, _center(pp.pos)) + Vector2(0, -C * 0.7 - rise)
-		var w1 := font.get_string_size(pp.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22).x
+		var base: Vector2 = disp.get(viewer, _center(pp.pos)) + Vector2(0, -C * 0.7 - rise - stack)
+		var w1 := font.get_string_size(pp.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
 		var w2 := font_ui.get_string_size(pp.sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x if pp.sub != "" else 0.0
-		var bw := maxf(w1, w2) + 24
-		var box := Rect2(base + Vector2(-bw / 2, -30), Vector2(bw, 36 if pp.sub == "" else 52))
-		t.draw_rect(box, Color(0.06, 0.055, 0.045, 0.88 * fade * k))
-		t.draw_rect(box, Color(pp.col, 0.7 * fade * k), false, 1.5)
-		t.draw_string(font, base + Vector2(-w1 / 2, -6), pp.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color(pp.col, fade * k))
+		var bw := maxf(w1, w2) + 22
+		var bh := 30.0 if pp.sub == "" else 46.0
+		var box := Rect2(base + Vector2(-bw / 2, -bh + 6), Vector2(bw, bh))
+		stack += bh + 6
+		var a := fade * k
+		t.draw_rect(box, Color(PANEL_BG, PANEL_BG.a * a))
+		t.draw_rect(box, Color(PANEL_LINE, PANEL_LINE.a * a), false, 1.0)
+		t.draw_rect(Rect2(box.position, Vector2(2, bh)), Color(pp.col, a))
+		t.draw_string(font, box.position + Vector2(12, 21), pp.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(pp.col.lightened(0.15), a))
 		if pp.sub != "":
-			t.draw_string(font_ui, base + Vector2(-w2 / 2, 13), pp.sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(COL.paper, 0.9 * fade * k))
+			t.draw_string(font_ui, box.position + Vector2(12, 38), pp.sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(COL.paper, 0.85 * a))
 	if course.x >= 0 and _pending().has(viewer):        # дальний путь: пунктир до флажка
 		if course_route.is_empty() or course_route[0] != v.me.pos or course_route[-1] != course:
 			course_route = m.grid.path(v.me.pos, course, 999)

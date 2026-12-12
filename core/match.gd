@@ -21,6 +21,7 @@ const ENDGAME_STEP := 3
 const ZONE_GROW := 3       # каждый горящий и освящённый камень расширяет круг на 1 и тянет его к себе — не больше чем на столько
 const WIN_SCORE := 15      # гонка очков: первый набравший побеждает; 15 — три освящения сами решают партию
 const PTS := {catch = 3, douse = 4, holy = 5, spirit = 1, fog = 1, rescue = 1, broken = 2}
+const MAX_FIRES := 2       # одновременно горят не больше двух огней: развилка — да, тройной залп — нет
 const BROKEN := 3          # сломленный искатель столько ходов оглушён у клети   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
 const ROUND_LEN := 3
 ## Круг тумана: до ZONE_START — тумана нет (разведка); потом круг во всю карту и сужается равномерно,
@@ -188,6 +189,7 @@ func set_tasks(cells: Array) -> void:
 
 ## Разведка: всё в радиусе фонаря (искатель) или чутья (прятун) — команда знает клетку, камень и лавку на ней.
 func scout() -> void:
+	rev += 1
 	for p in players.values():
 		if p.caught:
 			continue
@@ -258,6 +260,7 @@ func set_kennels(cells: Array) -> void:
 
 
 func set_shop(pos: Vector2i, side: int) -> void:
+	rev += 1
 	shops[pos] = side
 
 
@@ -381,6 +384,7 @@ func _active(role: int) -> Array:
 ## Приказ на ход. "" или текст ошибки. Все отдают приказы тайно и одновременно; когда приказы есть
 ## у всех, ход разыгрывается: движение прятунов, движение искателя, встречи, итоги. Встреча с участием человека (live) ставит Phase.ENCOUNTER.
 func submit(id: String, order: Dictionary) -> String:
+	rev += 1
 	if phase == Phase.OVER:
 		return "партия окончена"
 	if phase == Phase.ENCOUNTER:
@@ -484,6 +488,7 @@ func _validate(p: Dictionary, o: Dictionary) -> String:
 
 
 func soul_signal(id: String, cell: Vector2i) -> String:
+	rev += 1
 	var p: Dictionary = players.get(id, {})
 	if p.is_empty() or p.role != Role.HIDER or not p.caught:
 		return "знак подаёт только душа"
@@ -495,6 +500,7 @@ func soul_signal(id: String, cell: Vector2i) -> String:
 
 
 func choose_perk(id: String, idx: int) -> String:
+	rev += 1
 	var p: Dictionary = players[id]
 	if idx < 0 or idx >= p.perk_choices.size():
 		return "нет такого перка"
@@ -534,6 +540,7 @@ func pending_encounter(id: String) -> Dictionary:
 
 
 func choose(id: String, choice: String) -> String:
+	rev += 1
 	var e := pending_encounter(id)
 	if e.is_empty():
 		return "нет встречи"
@@ -568,6 +575,7 @@ func _queue_encounter(s: Dictionary, h: Dictionary, by_hider: bool, from_hide :=
 
 ## Разыгрывает очередь встреч; если нужен выбор человека — пауза в Phase.ENCOUNTER.
 func _run_encounters() -> void:
+	rev += 1
 	while not enc_queue.is_empty():
 		var e: Dictionary = enc_queue[0]
 		var s: Dictionary = players[e.seeker]
@@ -749,6 +757,9 @@ func _resolve_hiders() -> void:
 			if t.by == h.id and not ritual:
 				t.work = 0          # ушёл, спрятался или бросил обряд — работа сброшена
 				t.by = ""
+			if ritual and burning() >= MAX_FIRES:      # третий огонь не берётся, пока горят два: у искателя есть время ответить
+				events.append("%s: камень не принимает огонь — уже горят %d" % [h.id, MAX_FIRES])
+				continue
 			if ritual:
 				t.by = h.id
 				t.work += 1
@@ -991,10 +1002,17 @@ static func mode_info(act: String, mode: String) -> Dictionary:
 	return MODES[act][0] if MODES.has(act) else {}
 
 
-## Развилка глазами искателя: два самых срочных огня, оба порядка тушения (А→Б и Б→А).
-## plan у огня: first — начать с него, успеете к обоим; after — сначала другой; one — к обоим не успеть.
+func burning() -> int:
+	return tasks.filter(func(x): return x.done and not x.holy).size()
+
+
+## Развилка глазами искателя: два самых срочных огня, до которых можно успеть; оба порядка — по настоящим приказам.
+## Тушение — тоже приказ: на бегу гасит в ход прихода (бросок), стоя у огня — следующим ходом (наверняка).
+## У огня: plan (first — начать с него; after — сначала другой; one — к обоим не успеть) и odds — шанс всей цепочки.
 func _pair_plan(me: Dictionary, vt: Array) -> void:
-	var fires: Array = vt.filter(func(t): return t.done)
+	var md: Dictionary = mode_info("douse", "run")
+	var p_run := works_chance(roll_bonus(me, md.stat), md.dc)
+	var fires: Array = vt.filter(func(t): return t.done and maxi(t.eta, 1) <= t.burn)
 	fires.sort_custom(func(a, b): return a.burn < b.burn)
 	if fires.size() < 2:
 		return
@@ -1004,15 +1022,32 @@ func _pair_plan(me: Dictionary, vt: Array) -> void:
 	walker.snared = 0
 	walker.stunned = 0
 	walker.pos = a.pos
-	var ab: bool = a.eta <= a.burn and a.eta + eta(walker, b.pos) <= b.burn
+	var ab := _chain(a.eta, a.burn, eta(walker, b.pos), b.burn, p_run)
 	walker.pos = b.pos
-	var ba: bool = b.eta <= b.burn and b.eta + eta(walker, a.pos) <= a.burn
-	if not ab and not ba and (a.eta > a.burn or b.eta > b.burn):
-		return                     # к одному из них и так не успеть — это не развилка, подпись «не успеть» скажет сама
-	a.plan = "first" if ab else ("after" if ba else "one")
-	b.plan = "first" if ba and not ab else ("after" if ab else "one")
+	var ba := _chain(b.eta, b.burn, eta(walker, a.pos), a.burn, p_run)
+	a.plan = "first" if ab > 0.0 and ab >= ba else ("after" if ba > 0.0 else "one")
+	b.plan = "first" if ba > 0.0 and ba > ab else ("after" if ab > 0.0 else "one")
+	a.odds = maxf(ab, ba)
+	b.odds = a.odds
 	a.other = b.pos
 	b.other = a.pos
+
+
+## Цепочка «первый огонь, затем второй»: лучший шанс погасить оба (0 — не успеть).
+## Каждый огонь: затоптать наверняка (дойти и ещё ход) или на бегу в ход прихода (шанс p_run).
+func _chain(e1: int, burn1: int, gap: int, burn2: int, p_run: float) -> float:
+	var best := 0.0
+	for sure1 in [true, false]:
+		var t1: int = (e1 + 1) if sure1 else e1
+		if e1 == 0 and not sure1 or t1 > burn1:
+			continue
+		var arrive := t1 + gap
+		var p1: float = 1.0 if sure1 else p_run
+		if arrive + 1 <= burn2:
+			best = maxf(best, p1)
+		elif arrive <= burn2:
+			best = maxf(best, p1 * p_run)
+	return best
 
 
 ## Бонус к броску: параметр героя; раненый и окоченевший — хуже.
@@ -1284,7 +1319,25 @@ func voices_for(id: String) -> Array:
 
 
 ## Туман войны: только то, что этот игрок вправе знать.
+## Кэш взгляда: игра спрашивает его много раз за кадр, а состояние меняется только приказами и встречами.
+## Включает игра (cache_views); тесты правят поля напрямую — им кэш не нужен.
+var cache_views := false
+var rev := 0
+var _views := {}
+
+
 func view_for(id: String) -> Dictionary:
+	if not cache_views:
+		return _build_view(id)
+	var key := [rev, turn, phase, events.size()]
+	var hit: Dictionary = _views.get(id, {})
+	if hit.get("key", []) != key:
+		hit = {key = key, view = _build_view(id)}
+		_views[id] = hit
+	return hit.view
+
+
+func _build_view(id: String) -> Dictionary:
 	var me: Dictionary = players[id]
 	var v := {
 		turn = turn, phase = phase, round = current_round(), time = time_of_day, mode = mode, weather = weather,

@@ -315,6 +315,8 @@ func t_tasks() -> void:
 	ok(vt[0].done and vt[0].burn == Match.HOLD - 1 and not str(vt).contains("\"H\""), "огонь виден искателю сквозь туман, но не кто зажёг")
 	ok(m.players.H.coins == 2 and m.players.H.points >= 3, "зажёг — монеты и очки")
 	for c in cells.slice(1):
+		while m.burning() >= Match.MAX_FIRES and m.phase == Match.Phase.ORDERS:     # третий огонь — когда один догорит
+			pass_turn(m)
 		m.players.H.pos = c
 		for i in Match.TASK_WORK:
 			m.submit("H", {ritual = true})
@@ -464,6 +466,10 @@ func t_betray() -> void:
 	f.set_tasks(fc)
 	f.players.S.pos = Vector2i(0, 0)
 	for c in fc:
+		while f.burning() >= Match.MAX_FIRES and f.phase == Match.Phase.ORDERS:
+			f.submit("H", {})
+			f.submit("H2", {})
+			f.submit("S", {})
 		f.players.H.pos = c
 		for i in Match.TASK_WORK:
 			f.submit("H", {ritual = true})
@@ -1054,21 +1060,36 @@ func t_world() -> void:
 ## Развилка глазами искателя: оба порядка тушения сравнены; шанс — с частичным успехом; метка союзника снимается, если свернул.
 func t_pair() -> void:
 	ok(is_equal_approx(Match.works_chance(0, 10), 0.75) and is_equal_approx(Match.chance(0, 10), 0.55), "тушение на бегу: погаснет 75%, чисто 55%")
+	var c := Vector2i(15, 15)                     # третий огонь, заведомо недостижимый, не должен прятать выбор
 	for wide in [true, false]:
 		var m := new_match()
 		var a := Vector2i(3, 5)
 		var b := Vector2i(10, 5)
-		m.set_tasks([a, b])
+		m.set_tasks([a, b, c])
 		m.players.S.pos = Vector2i(6, 5)          # между огнями: до каждого успеть можно
 		var t_a := m.eta(m.players.S, a)
 		var t_b := m.eta(m.players.S, b)
-		for i in 2:
+		for i in 3:
 			m.tasks[i].done = true
 		m.tasks[0].lit = m.turn - Match.HOLD + (Match.HOLD - 1 if wide else t_a)
 		m.tasks[1].lit = m.turn - Match.HOLD + (Match.HOLD if wide else t_b)
+		m.tasks[2].lit = m.turn - Match.HOLD + 1
 		var vt: Array = m.view_for("S").tasks
 		var pa: String = vt.filter(func(t): return t.pos == a)[0].get("plan", "")
 		ok(pa == ("first" if wide else "one"), "%s: план у ближнего огня «%s» (до А %d, до Б %d)" % ["успевает к обоим" if wide else "развилка", pa, t_a, t_b])
+	# стоит на первом камне, затоптать — тоже ход: если второй догорает к моменту прихода, к обоим не успеть
+	var q := new_match()
+	var qa := Vector2i(3, 5)
+	var qb := Vector2i(7, 5)
+	q.set_tasks([qa, qb])
+	q.players.S.pos = qa
+	var gap := q.eta(q.players.S, qb)
+	for i in 2:
+		q.tasks[i].done = true
+	q.tasks[0].lit = q.turn - Match.HOLD + 1
+	q.tasks[1].lit = q.turn - Match.HOLD + gap
+	var qp: String = q.view_for("S").tasks.filter(func(t): return t.pos == qa)[0].get("plan", "")
+	ok(qp != "first", "на камне: затоптать — ход, к обоим не успеть (план «%s», путь %d)" % [qp, gap])
 	var k := new_match()
 	k.set_tasks([Vector2i(8, 8)])
 	k.players.H.relic = 1
@@ -1078,3 +1099,14 @@ func t_pair() -> void:
 	k.submit("S", {})
 	k.submit("H", {move = k.players.H.pos})
 	ok(not k.intents.has("H"), "свернул — метка снята")
+	var f := new_match()                          # третий огонь не берётся, пока горят два
+	f.set_tasks([Vector2i(2, 2), Vector2i(12, 12), Vector2i(8, 3)])
+	for i in 2:
+		f.tasks[i].done = true
+		f.tasks[i].lit = f.turn
+	f.players.H.pos = Vector2i(8, 3)
+	f.players.H.relic = 1
+	for i in Match.TASK_WORK:
+		f.submit("S", {move = f.players.S.pos})
+		f.submit("H", {move = Vector2i(8, 3), ritual = true})
+	ok(not f.tasks[2].done and f.players.H.relic == 1, "горят два — третий камень не берётся")
