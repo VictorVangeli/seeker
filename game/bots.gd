@@ -44,8 +44,9 @@ static func seeker_choice(_m: Match, _id: String, rng: RandomNumberGenerator) ->
 	return ["grab", "cutoff", "blind"][rng.randi() % 3]
 
 
-static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dictionary:
-	_pick_perk(m, id, rng)
+static func hider_order(m: Match, id: String, rng: RandomNumberGenerator, advise := false) -> Dictionary:
+	if not advise:
+		_pick_perk(m, id, rng)
 	var me: Dictionary = m.players[id]
 	var v := m.view_for(id)
 	var seekers: Array = v.others.filter(func(o): return o.role == Match.Role.SEEKER and not o.caught)
@@ -76,7 +77,7 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 		if o.vulnerable:
 			for c in m.grid.reach(me.pos, m.speed(me)):
 				if Grid.dist(c, o.pos) == 1:
-					return {move = c, attack = true, on_found = "fight"}
+					return {move = c, attack = true, on_found = "fight", why = "искатель уязвим — напасть и отнять дух (+%d)" % Match.PTS.spirit}
 	var danger: bool = not threats.is_empty() and Grid.dist(threats[0], me.pos) <= 3
 	var cold: bool = me.warmth <= 2
 	var fires: Array = v.tasks.filter(func(t): return t.done).map(func(t): return t.pos)
@@ -112,12 +113,27 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 			best = c
 	# у камня и угрозы рядом нет — вести обряд (весь ход стоя на месте)
 	if me.relic <= 0 and open_tasks.has(me.pos) and not danger:
-		return {move = me.pos, dig = true, on_found = order.on_found}
+		return {move = me.pos, dig = true, on_found = order.on_found, why = "обшарить тайник — без свечи камень не зажечь"}
 	if me.relic > 0 and open_tasks.has(me.pos) and not danger and m.tasks.any(func(t): return t.pos == me.pos and (t.by == "" or t.by == id)):
 		order.move = me.pos
 		order.ritual = true
+		order.why = "зажечь камень: %d хода продержится — +%d и круг раздвинется" % [Match.HOLD, Match.PTS.holy]
 		return order
 	order.move = best
+	if danger:
+		order.why = "искатель в %d клетках — уйти%s" % [Grid.dist(threats[0], me.pos), " и спрятаться в стог" if m.grid.get_cell(best) == Grid.Cell.HIDE else ""]
+	elif caged:
+		order.why = "товарищ в клети, искатель далеко — выручить (Y)"
+	elif cold:
+		order.why = "мёрзнете (тепло %d) — к огню или в стог" % me.warmth
+	elif not _zone_ok(v, me.pos):
+		order.why = "вы за кругом — туман заберёт, в круг!"
+	elif me.relic <= 0:
+		order.why = "искать свечу: стога, бурелом, кроны (G); «Чутьё» подскажет"
+	elif not open_tasks.is_empty():
+		order.why = "к камню — зажечь (E)"
+	else:
+		order.why = "разведать: камни ещё не найдены"
 	if sprint and me.warmth > 0 and m.grid.path(me.pos, best, m.speed(me)).is_empty():
 		order.sprint = true
 	if m.grid.get_cell(best) == Grid.Cell.HIDE and (v.band != "далеко" or danger or cold):
@@ -126,6 +142,9 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator) -> Dic
 		var toward := best + Match.direction(best, threats[0])
 		if m.grid.passable(toward) and toward != best:
 			order.snare = toward
+	if not v.caged.is_empty() and Grid.dist(order.move, v.cage) <= 1 and not order.get("hide", false):
+		var sneak := Match.chance(m.roll_bonus(me, "agility"), Match.mode_info("rescue", "sneak").dc)
+		order.rescue = "sneak" if sneak >= 0.55 else "break"
 	if me.stunned > 0 and me.items.herb > 0:
 		order.use = "herb"
 	_shopping(v, order, ["snare", "cloak", "decoy", "herb"])
@@ -206,7 +225,7 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator, advis
 						break
 			if goal != null:
 				break
-	if (goal == null or why.begins_with("по ") or why.contains(": на ")) and v.zone.radius < 20 and not _zone_ok(v, me.pos) and burning.is_empty() and seen.is_empty():
+	if v.zone.radius < 20 and not _zone_ok(v, me.pos) and (goal == null or not _zone_ok(v, goal)):
 		goal = v.zone.center             # в тумане фонарь слабеет, а прятуны всё равно в круге
 		why = "в круг: за туманом фонарь слабеет, а прятуны — внутри"
 	if goal == null and not v.tracks.is_empty():
@@ -249,6 +268,8 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator, advis
 			var pick: Array = spots[rng.randi() % spots.size()]
 			order.move = pick[0]
 			order.search = pick[1]
+			# рядом точно кто-то есть — разворошить наверняка; иначе тихо, чтобы не спугнуть
+			order.mode = "rough" if v.band == "рядом" or Match.chance(m.roll_bonus(me, "agility"), 9) < 0.6 else "careful"
 			order.why = "прятун рядом, но не виден — обыскать стог"
 			order.erase("sprint")
 	if not order.has("search") and me.items.trap > 0 and rng.randf() < 0.3:

@@ -25,7 +25,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -99,13 +99,13 @@ func t_phases() -> void:
 	x.submit("S", {move = Vector2i(8, 8)})
 	ok(x.players.S.pos == Vector2i(7, 8) and x.encounters.size() == 1, "путь вплотную к прятуну — столкновение и встреча")
 	var e := Match.new(field(), 1, "dusk", "team", "ясно")
-	e.add_player("S", Match.Role.SEEKER, Vector2i(0, 0))
+	e.add_player("S", Match.Role.SEEKER, Vector2i(9, 9))
 	e.add_player("H", Match.Role.HIDER, Vector2i(11, 11))
-	e.zone_center = Vector2i(11, 11)       # прятун в круге — туман его не заберёт
-	for i in Match.MAX_TURNS:
+	e.zone_center = Vector2i(10, 10)       # оба в круге до самого конца — туман никого не трогает
+	for i in 45:
 		e.submit("H", {})
 		e.submit("S", {})
-	ok(e.phase == Match.Phase.OVER and e.winner == Match.Role.SEEKER and e.turn == Match.MAX_TURNS, "%d ходов без очков — ничья уходит искателю" % Match.MAX_TURNS)
+	ok(e.phase != Match.Phase.OVER and e.turn == 46 and Match.MAX_TURNS >= 200, "лимита ходов нет: 45 ходов без очков — игра идёт (предохранитель только на %d-м)" % Match.MAX_TURNS)
 
 
 func t_info() -> void:
@@ -278,7 +278,7 @@ func t_zone() -> void:
 	m.tasks[0].lit = m.turn
 	while m.turn < Match.ZONE_PLAN[1][0]:
 		pass_turn(m)
-	ok(m.zone_radius() == Match.ZONE_PLAN[1][1] and m.events.has("туман сходится: круг %d" % Match.ZONE_PLAN[1][1]), "туман сходится по плану актов")
+	ok(m.zone_radius() == Match.ZONE_PLAN[1][1] + m.zone_grow() and m.events.has("туман сходится: круг %d" % (Match.ZONE_PLAN[1][1] + m.zone_grow())), "туман сходится по плану актов (огонь раздвигает круг)")
 	var far := Vector2i(0, 11)
 	m.players.H.pos = far
 	m.players.S.pos = Vector2i(6, 6)
@@ -519,7 +519,7 @@ func t_hiding() -> void:
 	m.submit("H", {hide = true})
 	ok(m.encounters.is_empty() and m.players.H.hidden, "мимо укрытия проходят, не заметив")
 	ok(m.submit("S", {search = Vector2i(3, 3)}) != "", "обыск только рядом")
-	m.submit("S", {search = Vector2i(1, 1)})
+	m.submit("S", {search = Vector2i(1, 1), mode = "rough"})
 	m.submit("H", {hide = true})
 	ok(not m.players.H.hidden and m.encounters.size() == 1, "обыск нашёл — встреча")
 	ok(m.encounters[0].ambushed, "найденный застигнут врасплох")
@@ -818,7 +818,7 @@ func t_analysis() -> void:
 	d.score[Match.Role.SEEKER] = Match.WIN_SCORE - Match.PTS.douse
 	d.tasks[0].done = true
 	d.tasks[0].lit = 1
-	d.players.S.pos = Vector2i(10, 8)
+	d.players.S.pos = Vector2i(10, 9)          # стоит у огня с начала хода — затаптывает наверняка
 	d.players.H.pos = Vector2i(11, 11)
 	d.submit("H", {})
 	d.submit("S", {move = Vector2i(10, 9), douse = true})
@@ -911,7 +911,7 @@ func t_survival() -> void:
 	r.players.S.pos = Vector2i(11, 0)
 	r.players.H2.pos = r.cage + Vector2i(1, 0)
 	var hs: int = r.score[Match.Role.HIDER]
-	r.submit("H2", {move = r.players.H2.pos})
+	r.submit("H2", {move = r.players.H2.pos, rescue = "sneak"})
 	r.submit("S", {})
 	ok(not r.players.H.caught and r.score[Match.Role.HIDER] == hs + Match.PTS.rescue, "товарищ у клети выручил пойманного (+%d)" % Match.PTS.rescue)
 	var q := new_match()
@@ -925,5 +925,58 @@ func t_survival() -> void:
 	var g := new_match()
 	g.grid.set_cell(Vector2i(1, 0), Grid.Cell.HIDE)
 	g.submit("H", {})
-	g.submit("S", {move = Vector2i(0, 0), search = Vector2i(1, 0)})
+	g.submit("S", {move = Vector2i(0, 0), search = Vector2i(1, 0), mode = "rough"})
 	ok(g.grid.get_cell(Vector2i(1, 0)) == Grid.Cell.OPEN and g.ruined.has(Vector2i(1, 0)), "пустой стог после обыска разворошён — больше не укрытие")
+
+
+func t_dice() -> void:
+	ok(Match.chance(0, 11) == 0.5 and Match.chance(5, 30) == 0.05, "шанс успеха: d20 + бонус ≥ сложности")
+	# аккуратный обыск может не заметить; разворошить — находит всегда
+	var miss := 0
+	var found_rough := 0
+	for sd in 40:
+		for mode in ["careful", "rough"]:
+			var m := new_match(sd)
+			m.grid.set_cell(Vector2i(1, 0), Grid.Cell.HIDE)
+			m.players.H.pos = Vector2i(1, 0)
+			m.players.H.hidden = true
+			m.submit("H", {move = Vector2i(1, 0), hide = true})
+			m.submit("S", {move = Vector2i(0, 0), search = Vector2i(1, 0), mode = mode})
+			var hit: bool = not m.players.H.hidden or m.players.H.caught
+			if mode == "careful" and not hit:
+				miss += 1
+			if mode == "rough" and hit:
+				found_rough += 1
+	ok(miss > 0 and miss < 40, "аккуратный обыск иногда не замечает спрятанного (%d из 40)" % miss)
+	ok(found_rough == 40, "разворошить — находит всегда (%d из 40)" % found_rough)
+	# тушение: стоя у огня — наверняка
+	var d := new_match()
+	d.set_tasks([Vector2i(0, 0)])
+	d.tasks[0].done = true
+	d.tasks[0].lit = 1
+	d.submit("H", {})
+	d.submit("S", {move = Vector2i(0, 0), douse = true})
+	ok(not d.tasks[0].done and d.rolls[-1].tier == "sure", "затоптать стоя у огня — без броска, наверняка")
+	ok(d.tasks[0].sealed == d.turn - 1 + Match.SEAL + 2, "…и камень не зажечь дольше")
+	# огни раздвигают круг к себе
+	var z := new_match()
+	z.zone_center = Vector2i(5, 5)
+	z.set_tasks([Vector2i(11, 5)])
+	z.turn = Match.ZONE_PLAN[-1][0]
+	var r0: int = z.zone_radius()
+	z.tasks[0].holy = true
+	ok(z.zone_radius() == r0 + 1 and z.zone_c().x > 5, "освящённый камень расширяет круг и тянет его к себе")
+	# выручка рядом с искателем — бросок; без приказа «выручить» — нет
+	var q := new_match()
+	q.add_player("H2", Match.Role.HIDER, Vector2i(9, 9))
+	q.players.H.caught = true
+	q.players.H.caught_turn = q.turn
+	q.players.H2.pos = q.cage + Vector2i(1, 0)
+	q.players.S.pos = q.cage + Vector2i(0, 3)
+	q.submit("H2", {move = q.players.H2.pos})
+	q.submit("S", {})
+	ok(q.players.H.caught, "стоять у клети мало — нужно выручать (приказ)")
+	q.players.S.pos = q.cage + Vector2i(0, 3)
+	q.submit("H2", {move = q.players.H2.pos, rescue = "break"})
+	q.submit("S", {move = q.players.S.pos})
+	ok(q.rolls.any(func(x): return x.act == "rescue"), "искатель рядом с клетью — выручка решается броском")
