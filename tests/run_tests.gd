@@ -26,7 +26,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, echo = t_echo, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, echo = t_echo, world = t_world, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -567,7 +567,7 @@ func t_hunt() -> void:
 	k.players.H.strength = 40
 	k.submit("H", {attack = true, on_found = "fight"})
 	k.submit("S", {})
-	ok(k.phase == Match.Phase.OVER and k.winner == Match.Role.HIDER and k.win_reason.contains("жертв"), "дух 0 — искатель стал жертвой")
+	ok(k.phase != Match.Phase.OVER and k.players.S.pos == k.cage and k.players.S.stunned == Match.BROKEN and k.players.S.spirit == Match.SPIRIT and k.score[Match.Role.HIDER] >= Match.PTS.spirit + Match.PTS.broken, "дух 0 — не поражение: искатель сломлен, отступил к клети, прятунам бонус")
 
 
 func t_clash() -> void:
@@ -661,7 +661,7 @@ func t_proximity() -> void:
 	m.players.S.pos = Vector2i(9, 8)
 	ok(m.view_for("H").band == "близко" and m.view_for("S").band == "близко", "круг близости у обеих сторон")
 	m.zone_center = Vector2i(6, 6)
-	m.turn = 16
+	m.turn = Match.ZONE_END - 10
 	ok(m.in_zone(Vector2i(6, 10)) and not m.in_zone(Vector2i(11, 11)), "зона — круг, а не квадрат (угол квадрата вне зоны)")
 
 
@@ -1033,3 +1033,19 @@ func t_echo() -> void:
 		m.submit("S", {move = m.players.S.pos})
 		m.submit("H", {move = far, ritual = true})
 		ok(m.tasks[1].done and m.tasks[1].lit == lit_turn - (Match.ECHO if apart else 0), "%s: второй огонь %s (lit %d, ход %d)" % ["вдали" if apart else "рядом", "горит короче" if apart else "горит полный срок", m.tasks[1].lit, lit_turn])
+
+
+## Прогноз пути честный в силке; мир меняется посреди партии и объявляется заранее.
+func t_world() -> void:
+	var m := new_match()
+	m.players.S.pos = Vector2i(2, 2)
+	var free_eta := m.eta(m.players.S, Vector2i(6, 2))
+	m.players.S.snared = 1
+	ok(m.eta(m.players.S, Vector2i(6, 2)) == free_eta + 1, "в силке прогноз — на ход дольше, а не 60 (%d → %d)" % [free_eta, m.eta(m.players.S, Vector2i(6, 2))])
+	var w := new_match()
+	w.time_of_day = "dusk"
+	w.shifts = [{turn = w.turn + 2, kind = "night", value = "night"}]
+	ok(w.view_for("H").shift.size() == 1 and w.view_for("H").shift[0].in_turns == 2, "смена объявлена за 2 хода")
+	pass_turn(w)
+	pass_turn(w)
+	ok(w.time_of_day == "night" and w.events.any(func(e): return e.begins_with("стемнело")), "стемнело в назначенный ход")

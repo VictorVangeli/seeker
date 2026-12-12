@@ -55,8 +55,13 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator, advise
 	if open_tasks.any(func(c): return _zone_ok(v, c)):        # камни в круге — в первую очередь: за кругом туман выдаёт и забирает
 		open_tasks = open_tasks.filter(func(c): return _zone_ok(v, c))
 	var lit: Array = v.tasks.filter(func(t): return t.done).map(func(t): return t.pos)
-	if me.relic > 0 and not lit.is_empty() and open_tasks.size() > 1:   # развилка: второй огонь — подальше от первого, искатель не успеет к обоим
-		var apart: Array = open_tasks.filter(func(c): return lit.all(func(f): return Grid.dist(c, f) >= 5))
+	var taken: Array = v.intents.map(func(x): return x.pos) + lit      # союзник уже идёт зажигать — свой камень подальше от его
+	if me.relic > 0 and not v.intents.is_empty() and open_tasks.size() > 1:
+		var free: Array = open_tasks.filter(func(c): return not v.intents.any(func(x): return x.pos == c))
+		if not free.is_empty():
+			open_tasks = free
+	if me.relic > 0 and not taken.is_empty() and open_tasks.size() > 1:   # развилка: подальше от горящего и от камня союзника
+		var apart: Array = open_tasks.filter(func(c): return taken.all(func(f): return Grid.dist(c, f) >= 5 and m.grid.travel(c, f) >= Match.ECHO_APART))
 		if not apart.is_empty():
 			open_tasks = apart
 	if me.relic > 0 and open_tasks.is_empty():     # камней не знаем — разведка: ближайшие неразведанные клетки в круге
@@ -125,6 +130,12 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator, advise
 		order.why = "зажечь камень: %d хода продержится — +%d и круг раздвинется" % [Match.HOLD, Match.PTS.holy]
 		return order
 	order.move = best
+	if me.relic > 0 and not open_tasks.is_empty() and v.tasks.any(func(t): return t.pos == open_tasks[0]):
+		var aim: Vector2i = open_tasks[0]
+		for c in open_tasks:
+			if Grid.dist(c, best) < Grid.dist(aim, best):
+				aim = c
+		order.intent = aim                    # союзникам видно: «зажгу здесь»
 	if danger:
 		order.why = "искатель в %d клетках — уйти%s" % [Grid.dist(threats[0], me.pos), " и спрятаться в стог" if m.grid.get_cell(best) == Grid.Cell.HIDE else ""]
 	elif caged:

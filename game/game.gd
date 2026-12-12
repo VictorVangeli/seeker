@@ -96,9 +96,9 @@ const TIPS := {
 	"snare_s": ["Вы в силке", "Ход стоите на месте и уязвимы: прятун рядом может напасть и отнять дух. Обыск (F) снимает силки на соседней клетке."],
 	"cage": ["Клеть", "Пойманный сидит в клети у старта искателя. Товарищ, вставший рядом, «Выручить» (Y) — освободит (+1 прятунам). Не выручили — через %d хода вернётся сам, у края круга, без свечи."],
 	"cage_s": ["Клеть", "Пойманный ждёт в клети у вашего старта. Прятуны попробуют его выручить — стерегите клеть или ловите остальных. Через %d хода он вернётся сам."],
-	"fire_s": ["Огонь на камне", "Горит %d хода, потом камень освящён: +%d прятунам. Дойдите и «Потушить» (E): +%d вам. Над огнём видно, успеваете ли. Загорится второй вдали — к обоим не успеть: выбирайте, какой тушить."],
-	"fire_h": ["Огонь горит", "Камень освятится через %d хода (+%d). Искатель видит огонь и пойдёт тушить. [b]Развилка:[/b] зажгите второй камень в 5+ клетках — огни перекликаются, второй горит на ход меньше, и к обоим искатель не успеет."],
-	"spirit": ["Дух искателя", "Отнять дух: победить искателя в драке, когда он в силке или оглушён, или он сам задержится в тумане. Каждый дух — +1 прятунам; дух 0 — прятуны побеждают."],
+	"fire_s": ["Огонь на камне", "Горит несколько ходов (срок — в карточке у огня), потом камень освящён: +%d прятунам. Дойдите и «Потушить» (E): +%d вам. Над огнём видно, успеваете ли. Загорится второй вдали — к обоим не успеть: выбирайте, какой тушить."],
+	"fire_h": ["Огонь горит", "Камень освятится, если догорит (+%d). Срок — в карточке у огня. Искатель видит огонь и пойдёт тушить. [b]Развилка:[/b] зажгите второй камень в 9+ шагах пути (брод, обход реки и изб считаются) — огни перекликаются, второй горит на 2 хода меньше, и к обоим искатель не успеет."],
+	"spirit": ["Дух искателя", "Отнять дух: победить искателя в драке, когда он в силке или оглушён, или он сам задержится в тумане. Каждый дух — +1 прятунам; дух 0 — искатель сломлен: +2 прятунам, он 3 хода приходит в себя у клети — окно для обрядов."],
 	"dice": ["Бросок", "Рискованное действие решает кубик d20 + параметр героя против сложности. Шанс видно на кнопках способа (1, 2) до приказа."],
 	"respawn": ["Возвращение", "Пойманный прятун вернулся из тумана у края круга — без свечи. Искать её придётся снова."],
 }                # итог прошлого хода одной строкой: причина и следствие
@@ -1269,6 +1269,12 @@ func _collect(before: int) -> void:
 				_toast(f.text)
 
 
+## Срок огня — из того же события, что и правило (с перекличкой короче): один источник для итога, карты и подсказки.
+func _burn_of(e: String) -> int:
+	var n := e.get_slice("— ", 1).to_int()
+	return n if n > 0 else Match.HOLD
+
+
 ## Последствие своего хода — крупно над героем: что нашёл, что вышло и что делать дальше.
 func _pop_for(e: String, t0: float) -> void:
 	var me: Dictionary = m.players[viewer]
@@ -1279,7 +1285,7 @@ func _pop_for(e: String, t0: float) -> void:
 	elif mine and e.contains("искал тайник — пусто"):
 		pop = {text = "Пусто", sub = "Тайник отмечен ✕. Следуйте «Чутью» — золотые метки", col = COL.muted}
 	elif mine and e.contains("зажёг камень"):
-		pop = {text = "Огонь зажжён · круг шире", sub = "Горит %d хода — уводите искателя, догорит: +%d" % [Match.HOLD, Match.PTS.holy], col = Color("#f3a040")}
+		pop = {text = "Огонь зажжён · круг шире", sub = "Горит %d хода — уводите искателя, догорит: +%d" % [_burn_of(e), Match.PTS.holy], col = Color("#f3a040")}
 	elif e == "камень освящён" and me.role == Match.Role.HIDER:
 		pop = {text = "+%d · камень освящён" % Match.PTS.holy, sub = "", col = COL.ochre}
 	elif e.begins_with(viewer + " потушил"):
@@ -1324,13 +1330,13 @@ func _tip_once(key: String) -> void:
 	tips_seen[key] = true
 	var body: String = TIPS[key][1]
 	if "%d" in body:
-		body = body % {"fog": [Match.ZONE_START], "cage": [Match.RESPAWN], "cage_s": [Match.RESPAWN], "fire_s": [Match.HOLD, Match.PTS.holy, Match.PTS.douse], "fire_h": [Match.HOLD, Match.PTS.holy]}[key]
+		body = body % {"fog": [Match.ZONE_START], "cage": [Match.RESPAWN], "cage_s": [Match.RESPAWN], "fire_s": [Match.PTS.holy, Match.PTS.douse], "fire_h": [Match.PTS.holy]}[key]
 	tip_queue.append("[b][color=#f3d26a]%s[/color][/b]\n%s\n[color=#7a7058][font_size=10]клик — закрыть[/font_size][/color]" % [TIPS[key][0], body])
 	_show_tip()
 
 
 func _show_tip() -> void:
-	if ui.tipcard.visible or tip_queue.is_empty():
+	if ui.tipcard.visible or tip_queue.is_empty() or modal.visible:
 		return
 	ui.tip_text.text = tip_queue.pop_front()
 	ui.tipcard.visible = true
@@ -1386,7 +1392,8 @@ func _humanize(e: String) -> Dictionary:
 	if (e.contains("взял перк") or e.contains(" купил ")) and not mine:
 		return {}                        # чужие перки и покупки не видны
 	if e.contains("зажёг камень"):
-		return {text = "Загорелся камень! %d хода до освящения — потушите его (E)." % Match.HOLD if seeker else e.get_slice(" ", 0) + " зажёг камень: держитесь %d хода, пока не освятится." % Match.HOLD, icon = "▲", col = COL.ochre}
+		var left := _burn_of(e)
+		return {text = "Загорелся камень! %d хода до освящения — потушите его (E)." % left if seeker else e.get_slice(" ", 0) + " зажёг камень: держитесь %d хода, пока не освятится." % left, icon = "▲", col = COL.ochre}
 	if e.contains("потушил камень"):
 		return {text = ("Вы потушили камень." if mine else "Искатель потушил камень — %d хода его нельзя зажечь." % Match.SEAL), icon = "✕", col = COL.cold if seeker else COL.rust}
 	if e == "камень освящён":
@@ -1428,6 +1435,12 @@ func _humanize(e: String) -> Dictionary:
 	if e.ends_with("дрожит от холода"):
 		var mine_cold: bool = e.begins_with(viewer)
 		return {} if not (seeker or mine_cold) else {text = "Вы окоченели: идёте медленнее, дрожь слышно. Согрейтесь у огня или в стогу." if mine_cold else "Кто-то стучит зубами от холода — искатель слышит дрожь.", icon = "❄", col = COL.cold}
+	if e.begins_with("погода сменилась"):
+		return {text = "Погода сменилась: %s." % WEATHER_TEXT.get(e.get_slice(": ", 1), e.get_slice(": ", 1)), icon = "≈", col = COL.rust}
+	if e.begins_with("стемнело"):
+		return {text = "Стемнело: фонарь светит ближе, следы видно хуже — прятунам легче, искателю — по уликам.", icon = "☾", col = COL.rust}
+	if e.contains(" сломлен "):
+		return {text = ("Вы сломлены: %d хода приходите в себя у клети. Прятуны +%d." if seeker else "Искатель сломлен и отступил к клети на %d хода (+%d) — время зажигать!") % [Match.BROKEN, Match.PTS.broken], icon = "✦", col = COL.rust}
 	if e.contains(" ранен "):
 		return {text = ("Вы ранены: %d хода кровь оставляет след везде." % Match.WOUND) if e.begins_with(viewer) else ("Прятун ранен — ищите кровавый след." if seeker else e[0].to_upper() + e.substr(1) + "."), icon = "✚", col = COL.rust}
 	if e == "туман поднялся":
@@ -1573,7 +1586,7 @@ func _rules_text() -> String:
 	var t := ""
 	if me.role == Match.Role.SEEKER:
 		t = "[font_size=22]Вы — искатель «%s»[/font_size]\n[color=#9a9078]%s[/color]\n\n" % [kit.name, kit.text]
-		t += "[b]Цель:[/b] первым набрать %d очков. Вам: поймали прятуна — +%d, потушили огонь — +%d. Прятунам: освятили камень — +%d, отняли у вас дух — +%d. Таймера нет: круг тумана поднимается на %d-м ходу во всю карту и сжимается по клетке за ход до двух — следующий край виден пунктиром. За кругом ваш фонарь светит на 2 клетки меньше, второй ход подряд там отнимает дух, а прятун виден вам, теряет силы и на второй ход пропадает в тумане (+%d вам, вернётся через %d хода без свечи). Финальный круг всегда накрывает камень — там и решится партия. Поймали всех разом — победа сразу. При равном счёте на финише играют до перевеса. «Совет хода» (V) подскажет, куда идти и почему. Ушедший от вас прятун ранен и оставляет кровавый след; окоченевший дрожит — слышно. Пойманные сидят в клети у вашего старта: стерегите её или гонитесь за остальными. Пустой стог после обыска разворошён — прятаться в нём больше нельзя. Зажжённый камень горит %d хода, и его огонь виден всем: успейте дойти и потушить (E). Потушенный %d хода не зажечь. Каждый освящённый камень гасит ваш фонарь на клетку, каждый потушенный огонь возвращает свет. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы стали жертвой.\n\n" % [Match.WIN_SCORE, Match.PTS.catch, Match.PTS.douse, Match.PTS.holy, Match.PTS.spirit, Match.ZONE_START, Match.PTS.fog, Match.RESPAWN, Match.HOLD, Match.SEAL, Match.SPIRIT]
+		t += "[b]Цель:[/b] первым набрать %d очков. Вам: поймали прятуна — +%d, потушили огонь — +%d. Прятунам: освятили камень — +%d, отняли у вас дух — +%d. Таймера нет: круг тумана поднимается на %d-м ходу во всю карту и сжимается по клетке за ход до двух — следующий край виден пунктиром. За кругом ваш фонарь светит на 2 клетки меньше, второй ход подряд там отнимает дух, а прятун виден вам, теряет силы и на второй ход пропадает в тумане (+%d вам, вернётся через %d хода без свечи). Финальный круг всегда накрывает камень — там и решится партия. Поймали всех разом — победа сразу. При равном счёте на финише играют до перевеса. «Совет хода» (V) подскажет, куда идти и почему. Ушедший от вас прятун ранен и оставляет кровавый след; окоченевший дрожит — слышно. Пойманные сидят в клети у вашего старта: стерегите её или гонитесь за остальными. Пустой стог после обыска разворошён — прятаться в нём больше нельзя. Зажжённый камень горит %d хода, и его огонь виден всем: успейте дойти и потушить (E). Потушенный %d хода не зажечь. Каждый освящённый камень гасит ваш фонарь на клетку, каждый потушенный огонь возвращает свет. [color=#b2553f]Берегите дух:[/color] у вас %d; если прятун победит вас в драке, когда вы в силке, оглушены или он выскочил из стога, — минус 1. Дух 0 — вы сломлены: отступаете к клети на 3 хода, прятунам +2.\n\n" % [Match.WIN_SCORE, Match.PTS.catch, Match.PTS.douse, Match.PTS.holy, Match.PTS.spirit, Match.ZONE_START, Match.PTS.fog, Match.RESPAWN, Match.HOLD, Match.SEAL, Match.SPIRIT]
 		t += "[b]Кубик.[/b] Обыск и тушение решает d20 + ловкость против сложности; шанс виден на кнопках способа (1, 2). Обыск «аккуратно» тихий, но может не заметить спрятанного; «разворошить» находит наверняка, шумит и рушит стог. Огонь, к которому подошли этим ходом, сбиваете броском; стоя у него с начала хода — затаптываете наверняка. [b]Круг[/b]: горящие и освящённые камни раздвигают туман к себе (до +%d). Лимита ходов нет: с %d-го хода туман дожимает круг, пока кто-то не победит.\n\n" % [Match.ZONE_GROW, Match.ENDGAME]
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом: прятуны не знают, куда пойдёте вы, вы — куда они. Кликните клетку в подсвеченной зоне, затем «Сделать ход». Рывок (Q) — дальше, но тратит выносливость.\n\n"
 		t += "[b]Что вы видите:[/b] всё в свете фонаря, кроме спрятанных в стогах. [b]Круг близости[/b] вокруг вас: широкий синий — прятуны далеко, жёлтый — близко (3–5 клеток), тесный красный — рядом (1–2). Круг «рядом», а в свете никого — обыщите стог (F).\n\n"
@@ -1587,7 +1600,7 @@ func _rules_text() -> String:
 		t += "[b]Ход:[/b] все отдают приказы тайно и одновременно, потом ход разыгрывается разом. Искатель не знает, куда вы пойдёте, — но и вы не знаете, куда он.\n\n"
 		t += "[b]Прятаться:[/b] в стогу «Спрятаться» (Z) — невидимы даже в свете фонаря, но искатель может обыскать стог. В деревьях следов нет.\n\n"
 		t += "[b]Страх[/b] — ваш круг близости: чем ближе искатель, тем теснее и краснее. «Дым» значит, что вы с подветренной стороны и он вас не учует.\n\n"
-		t += "[b]Охота хитростью:[/b] силок (N) на соседнюю клетку — искатель его не видит. Попавший в силок или оглушённый уязвим: «Напасть» (A); победа в драке отнимает у него дух. Дух 0 — победа прятунов.\n\n"
+		t += "[b]Охота хитростью:[/b] силок (N) на соседнюю клетку — искатель его не видит. Попавший в силок или оглушённый уязвим: «Напасть» (A); победа в драке отнимает у него дух. Дух 0 — искатель сломлен: 3 хода у клети, вам +2.\n\n"
 		t += "[b]Встреча:[/b] тайно выберите — бежать, драться или приманка. Бег стоит %d выносливости.\n\n[b]Клеть и возвращение:[/b] пойманный сидит в клети у старта искателя. Товарищ рядом с клетью — «Выручить» (Y). Не выручили — через %d хода вернётесь сами, у края круга, без свечи." % [Match.FLEE_COST, Match.RESPAWN]
 	return t
 
@@ -1601,6 +1614,9 @@ func _show_rules() -> void:
 func _next_modal() -> void:
 	if modal.visible or modal_queue.is_empty():
 		return
+	if ui.tipcard.visible:                 # окно важнее пояснения: пояснение подождёт
+		tip_queue.push_front(ui.tip_text.text)
+		ui.tipcard.visible = false
 	modal_text.text = modal_queue.pop_front()
 	modal.visible = true
 	modal.modulate.a = 0.0
@@ -1612,6 +1628,7 @@ func _next_modal() -> void:
 
 func _close_modal() -> void:
 	modal.visible = false
+	_show_tip()
 	_next_modal()
 
 
@@ -1834,7 +1851,7 @@ func _objective(v: Dictionary) -> Dictionary:
 			var f: Dictionary = fires[0]
 			out.lines.append(["Огонь горит: ещё %d хода — уводите искателя" % f.burn, "now"])
 			if has_candle:
-				out.lines.append(["Развилка: второй камень в %d+ клетках — горит на ход меньше" % Match.ECHO_APART, "now"])
+				out.lines.append(["Развилка: второй камень в %d+ шагах пути — горит на 2 хода меньше" % Match.ECHO_APART, "now"])
 		if has_candle and not stones.is_empty():
 			out.cell = near.call(stones)
 			out.label = "камень · зажечь здесь"
@@ -1991,7 +2008,7 @@ func _ring_r(v: Dictionary) -> float:
 func _update_light() -> void:
 	var v := m.view_for(viewer)
 	var mat: ShaderMaterial = light.material
-	var tl: Dictionary = TIME_LIGHT[time_of_day]
+	var tl: Dictionary = TIME_LIGHT[m.time_of_day]      # время суток может смениться посреди партии
 	var center := _center(v.me.pos)
 	var seeker: bool = v.me.role == Match.Role.SEEKER and not v.me.caught
 	mat.set_shader_parameter("map_size", Vector2(MAPW, MAPW))
@@ -2148,6 +2165,8 @@ func _update_ui() -> void:
 		sub.append("[color=#e0704f]туман через %d[/color]" % v.zone.shrink_in)
 	elif v.zone.radius < 50:
 		sub.append("[color=#c9704f]круг %d%s[/color]" % [v.zone.radius, " → %d" % v.zone.next if v.zone.next < v.zone.radius and v.zone.shrink_in == 1 else ""])
+	for sh in v.shift:
+		sub.append("[color=#e8c878]через %d: %s[/color]" % [sh.in_turns, sh.text])
 	sub.append("%s ветер %s, %s" % [WIND_ARROW[v.wind], v.wind_name, v.weather])
 	ui.sub.text = "[color=#9a9078]%s[/color]" % "   ·   ".join(sub)
 	ui.sub.tooltip_text = WEATHER_TEXT.get(v.weather, v.weather)
@@ -2489,6 +2508,9 @@ func _cell_info(c: Vector2i) -> String:
 				facts = ["Затоптан: зажечь можно через %d хода." % t.sealed]
 			else:
 				facts = ["Встаньте на камень со свечой и «Обряд» (E): огонь горит %d хода и раздвигает круг тумана. Догорел — +%d прятунам." % [Match.HOLD, Match.PTS.holy]]
+	for it in v.intents:
+		if it.pos == c:
+			warn.append("%s собирается зажечь этот камень — ваш огонь лучше в %d+ шагах отсюда (развилка)." % [it.id, Match.ECHO_APART])
 	if c == v.cage:
 		title = "Клеть"
 		facts = ["Сюда уводят пойманных%s. Товарищ рядом с клетью может выручить (Y)." % ("" if v.caged.is_empty() else (": " + ", ".join(v.caged)))]
@@ -2636,6 +2658,12 @@ func _confirm() -> void:
 		return
 	var o := {move = target}
 	o.merge(order_extra)
+	var me_p: Dictionary = m.players[viewer]
+	if me_p.role == Match.Role.HIDER and me_p.relic > 0:      # союзникам видно: «зажгу здесь» — камень, к которому идёте
+		for aim_c in [target, course]:
+			if aim_c.x >= 0 and m.tasks.any(func(t): return t.pos == aim_c and not t.done and not t.holy):
+				o.intent = aim_c
+				break
 	if action in ["ritual", "hide", "attack", "douse", "dig"]:
 		o[action] = true
 	elif action == "rescue":
@@ -2913,18 +2941,19 @@ func _draw_pointers() -> void:
 		var head := ""
 		var col := COL.ochre
 		var sub := ""
-		if seeker:
-			if reach.has(t.pos):
-				head = "Можно потушить этим ходом"
-			elif t.eta <= t.burn:
-				head = "Успеваете потушить"
-			else:
-				head = "Уже не успеть"
+		if seeker:                     # одна подпись у огня: срок, путь и риск — из view, как в правилах
+			head = "Дойти за %d · до освящения %d" % [t.eta, t.burn] if t.eta > 0 else "Вы у огня · до освящения %d" % t.burn
+			if t.eta > t.burn:
+				sub = "не успеть — выберите другую цель"
 				col = Color("#c9704f")
-			sub = "до освящения %d · идти %d" % [t.burn, t.eta]
+			elif t.eta == 0:
+				sub = "стоя у огня — затоптать наверняка (E)"
+			else:
+				var md: Dictionary = Match.mode_info("douse", "run")
+				sub = "тушить на бегу — с риском, шанс %d%%" % roundi(100.0 * Match.chance(m.roll_bonus(m.players[viewer], md.stat), md.dc))
 		else:
-			head = "Ваш огонь" if t.mine else "Огонь горит"
-			sub = "освятится через %d · держите искателя подальше" % t.burn
+			head = "Освятится через %d" % t.burn
+			sub = ("ваш огонь — " if t.mine else "") + "уводите искателя; второй огонь в %d+ шагах пути — на 2 хода быстрее" % Match.ECHO_APART
 		var tw: float = maxf(font.get_string_size(head, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x, font_ui.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x) + 28
 		var left_side: bool = fp.x + C * k * 0.6 + tw > vs.x - 10
 		var bx: float = fp.x - C * k * 0.6 - tw if left_side else fp.x + C * k * 0.6
@@ -3018,7 +3047,6 @@ func _draw_top() -> void:
 			var fl := 0.92 + 0.08 * sin(ms * 11.0 + tk.pos.x) + 0.05 * sin(ms * 23.0 + tk.pos.y)
 			t.draw_circle(_center(tk.pos), C * 0.7, Color(1.0, 0.55, 0.2, 0.16 * fl))
 			_sprite(t, "fire", tk.pos, 0.06 * sin(ms * 7.0 + tk.pos.x), Color(1, 1, 1, 0.95), 0.75 * fl, _center(tk.pos) - Vector2(0, C * 0.12))
-			t.draw_string(font, _center(tk.pos) + Vector2(C * 0.28, C * 0.46), "%d" % tk.burn, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(COL.paper, 0.8))
 		elif tk.holy:                         # освящён: ровный белый огонь
 			var ms := Time.get_ticks_msec() / 1000.0
 			t.draw_circle(_center(tk.pos), C * 0.6, Color(1.0, 0.95, 0.8, 0.14 + 0.04 * sin(ms * 2.0)))
@@ -3123,23 +3151,17 @@ func _draw_top() -> void:
 					t.draw_circle(cc, 6.0, Color(0.05, 0.04, 0.03, 0.6))
 					t.draw_arc(cc, 6.0, 0, TAU, 16, Color(COL.paper, 0.7), 1.2, true)
 					t.draw_string(font_ui, cc + Vector2(-2.5, 3.5), "?", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(COL.paper, 0.8))
-	for tk in v.tasks:                       # развилка: над каждым огнём — успеет ли искатель
-		if not tk.done:
-			continue
-		var txt := ""
-		var col := COL.paper
-		if v.me.role == Match.Role.SEEKER and not v.me.caught:
-			var ok_go: bool = tk.eta <= tk.burn
-			txt = "дойдёте за %d · горит %d" % [tk.eta, tk.burn]
-			col = Color("#8fd07a") if ok_go else Color("#e0603a")
-		else:
-			txt = "освятится через %d" % tk.burn
-			col = Color("#f3b24a")
-		var fw := font_ui.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 12
-		var fp := _center(tk.pos) + Vector2(-fw / 2, C * 0.42)
-		t.draw_rect(Rect2(fp, Vector2(fw, 17)), Color(0.05, 0.045, 0.035, 0.88))
-		t.draw_rect(Rect2(fp, Vector2(fw, 17)), Color(col, 0.8), false, 1.0)
-		t.draw_string(font_ui, fp + Vector2(6, 13), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
+	for it in v.intents:                     # намерения союзников: «H2 зажжёт здесь» — развилка сговором
+		var ic := _center(it.pos)
+		var ms3 := Time.get_ticks_msec() / 1000.0
+		for k in 12:
+			var a0 := TAU * k / 12.0 + ms3 * 0.6
+			t.draw_arc(ic, C * 0.46, a0, a0 + TAU / 24.0, 4, Color("#9cb8d8"), 2.5, true)
+		var lbl := "%s зажжёт" % it.id
+		var lw2 := font_ui.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 10
+		var lp2 := ic + Vector2(-lw2 / 2, C * 0.5)
+		t.draw_rect(Rect2(lp2, Vector2(lw2, 15)), Color(0.05, 0.06, 0.08, 0.85))
+		t.draw_string(font_ui, lp2 + Vector2(5, 11), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#c8dcf0"))
 	if goal.get("cell", Vector2i(-1, -1)).x >= 0 and not v.me.caught:     # цель шага: флажок и подпись
 		var gc := _center(goal.cell)
 		var bob := sin(Time.get_ticks_msec() / 420.0) * 3.0

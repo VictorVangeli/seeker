@@ -16,16 +16,17 @@ const SENSE_BASE := 3       # «чутьё» прятуна: на каком р�
 const TRACK_MAX_AGE := 3
 const TRACK_SIGHT := 2
 const MAX_TURNS := 200     # только предохранитель от вечной партии: играют до победы (счёт, все пойманы, дух)
-const ENDGAME := 30        # с этого хода туман дожимает круг на 1 каждые ENDGAME_STEP хода — до одной клетки, огни не спасают
+const ENDGAME := 38        # с этого хода туман дожимает круг на 1 каждые ENDGAME_STEP хода — до одной клетки, огни не спасают
 const ENDGAME_STEP := 3
 const ZONE_GROW := 3       # каждый горящий и освящённый камень расширяет круг на 1 и тянет его к себе — не больше чем на столько
-const WIN_SCORE := 12      # гонка очков: первый набравший 12 побеждает (бот против бота ~50 % при HOLD 6)
-const PTS := {catch = 3, douse = 4, holy = 4, spirit = 1, fog = 1, rescue = 1}   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
+const WIN_SCORE := 16      # гонка очков: первый набравший побеждает; 16 — партия ~30+ ходов
+const PTS := {catch = 3, douse = 4, holy = 5, spirit = 1, fog = 1, rescue = 1, broken = 2}
+const BROKEN := 3          # сломленный искатель столько ходов оглушён у клети   # поймал / потушил огонь — искателю; освятил / отнял дух — прятунам
 const ROUND_LEN := 3
 ## Круг тумана: до ZONE_START — тумана нет (разведка); потом круг во всю карту и сужается равномерно,
 ## не больше клетки за ход, до ZONE_MIN к ходу ZONE_END. Никого не отрезает разом — есть время отойти.
 const ZONE_START := 6
-const ZONE_END := 26
+const ZONE_END := 34
 const ZONE_MIN := 2
 const WARMTH := 8          # тепло прятуна: в чистом поле −1 за ход в дождь, грозу, туман (в сухую — раз в 3 хода), в стогу +1, у огня +2
 const COLD_EVERY := 3      # в сухую погоду поле студит раз в столько ходов
@@ -53,8 +54,8 @@ const ZONE_WARN := 3       # сужение объявляют за стольк
 const RELOCATE := 1
 const TASKS_TO_WIN := 3     # столько камней нужно освятить
 const SEAL := 2            # потушенный камень столько ходов нельзя зажечь
-const ECHO := 1             # развилка: камень, зажжённый, пока горит другой (не ближе ECHO_APART), освятится на столько ходов быстрее
-const ECHO_APART := 5
+const ECHO := 2             # развилка: камень, зажжённый, пока горит другой (не ближе ECHO_APART), освятится на столько ходов быстрее
+const ECHO_APART := 9       # шагов пути (брод — 3, кроны и бурелом — 2, обход изб и реки считается): ~3 хода искателя
 const HOLD := 7            # зажжённый камень должен прогореть столько ходов, чтобы освятиться; пока горит — искатель может потушить
 const RELICS := 9          # свечей-реликвий в тайниках; без свечи обряд не начать
 const BARK := 2            # собака лает, если кто-то закончил фазу в стольких шагах от будки
@@ -113,6 +114,11 @@ var explored := {}          # роль -> {клетка: true} — развед�
 var relics: Array = []      # тайники со свечами {pos}
 var dug: Array = []         # пустые поиски прятунов {pos, turn}
 var kennels: Array = []     # будки с собаками
+## Мир меняется посреди партии — объявляется за SHIFT_WARN хода: погода сменится, в сумерках опустится ночь (фонарь и следы хуже).
+## Планы, верные в начале, к середине устаревают.
+var shifts: Array = []
+const SHIFT_WARN := 2
+var intents := {}            # id прятуна -> {pos, turn}: «зажгу здесь» — видят только союзники, искатель нет
 var cage := Vector2i(-1, -1) # клеть у старта искателя: туда уводят пойманных, товарищ рядом — выручил
 var rolls: Array = []       # броски хода {turn, id, act, mode, die, bonus, dc, total, tier, pos} — для анимации и журнала
 var ruined: Array = []      # разворошённые искателем стога — спрятаться в них больше нельзя
@@ -133,6 +139,11 @@ func _init(g: Grid, seed_v := 1, time := "dusk", game_mode := "team", weather_v 
 	zone_center = Vector2i(rng.randi_range(4, g.w - 5), rng.randi_range(4, g.h - 5))
 	wind = WIND_NAMES.keys()[rng.randi() % 4]
 	weather = weather_v if weather_v in WEATHERS else WEATHERS[rng.randi() % WEATHERS.size()]
+	var sr := RandomNumberGenerator.new()      # своё зерно: смены мира не сдвигают остальной случай партии
+	sr.seed = seed_v * 7919 + 13
+	shifts = [{turn = sr.randi_range(12, 18), kind = "weather", value = WEATHERS[sr.randi() % WEATHERS.size()]}]
+	if time == "dusk":
+		shifts.append({turn = sr.randi_range(20, 26), kind = "night", value = "night"})
 
 
 ## Включить/выключить системы (shop, perks, weather) до первого хода.
@@ -206,10 +217,15 @@ func eta(p: Dictionary, to: Vector2i) -> int:
 	var st: int = p.stamina
 	var i := 1
 	var turns := 0
+	var free := p.duplicate()               # силок и оглушение проходят: дальше — обычный шаг
+	free.snared = 0
+	free.stunned = 0
+	var dazed := p.duplicate()
+	dazed.snared = 0
 	while i < route.size() and turns < 60:
 		turns += 1
 		var sprint := st >= SPRINT_COST
-		var budget := speed(p, sprint) if p.snared <= 0 or turns > p.snared else 0
+		var budget := 0 if turns <= p.snared else (speed(dazed, sprint) if turns <= p.snared + p.stunned else speed(free, sprint))
 		var steps := 0
 		while i < route.size() and grid.cost(route[i]) <= budget:
 			budget -= grid.cost(route[i])
@@ -612,8 +628,7 @@ func _encounter(s: Dictionary, h: Dictionary, e: Dictionary) -> void:
 				score[Role.HIDER] += PTS.spirit
 				events.append("%s теряет дух (%d)" % [s.id, s.spirit])
 				if s.spirit <= 0:
-					_finish(Role.HIDER, "искатель стал жертвой")
-					return
+					_break(s)
 			_step_away(h, s)
 		"escaped":
 			h.wound = WOUND
@@ -710,6 +725,10 @@ func _resolve_hiders() -> void:
 				relics.erase(hit[0])
 				h.relic += 1
 				events.append("%s нашёл свечу" % h.id)
+		if o.has("intent") and h.relic > 0:
+			intents[h.id] = {pos = o.intent, turn = turn}
+		elif intents.has(h.id) and (h.relic <= 0 or turn - intents[h.id].turn > 3):
+			intents.erase(h.id)
 		if o.has("snare"):
 			h.items.snare -= 1
 			snares.append({pos = o.snare, owner = h.id})
@@ -735,7 +754,7 @@ func _resolve_hiders() -> void:
 				t.work += 1
 				noises.append({pos = h.pos + Vector2i(rng.randi_range(-1, 1), rng.randi_range(-1, 1)), turn = turn + 1})
 				if t.work >= TASK_WORK:
-					var echo: bool = tasks.any(func(x): return x != t and x.done and not x.holy and Grid.dist(x.pos, t.pos) >= ECHO_APART)
+					var echo: bool = tasks.any(func(x): return x != t and x.done and not x.holy and grid.travel(x.pos, t.pos) >= ECHO_APART)
 					t.done = true
 					t.lit = turn - (ECHO if echo else 0)     # огни перекликаются: второй вдали от первого горит короче
 					t.by = ""
@@ -745,7 +764,7 @@ func _resolve_hiders() -> void:
 						known.get_or_add(role, {})[t.pos] = true
 					h.coins += 2
 					h.points += 3
-					events.append("%s зажёг камень — %d хода до освящения%s" % [h.id, HOLD - (ECHO if echo else 0), " (огни перекликаются)" if echo else ""])
+					events.append("%s зажёг камень — %d хода до освящения%s" % [h.id, HOLD - 1 - (ECHO if echo else 0), " (огни перекликаются)" if echo else ""])
 				else:
 					events.append("%s начал обряд (%d из %d)" % [h.id, t.work, TASK_WORK])
 		if grid.get_cell(h.pos) == Grid.Cell.RISKY:
@@ -871,6 +890,18 @@ func _resolve_seekers() -> void:
 				_queue_encounter(s, h, false, false, h.ambushed)
 
 
+## Дух кончился — не поражение: искатель сломлен, отступает к клети и приходит в себя BROKEN ходов.
+## Прятунам — +PTS.broken и окно для обрядов; удачная засада весит, но искатель может отыграться.
+func _break(s: Dictionary) -> void:
+	s.spirit = SPIRIT
+	s.pos = cage if cage.x >= 0 else s.pos
+	s.stunned = BROKEN
+	s.snared = 0
+	s.fog = 0
+	score[Role.HIDER] += PTS.broken
+	events.append("%s сломлен — отступает к клети на %d хода" % [s.id, BROKEN])
+
+
 func _end_turn() -> void:
 	_dogs(Role.SEEKER)
 	for t in tasks:
@@ -914,8 +945,7 @@ func _end_turn() -> void:
 				score[Role.HIDER] += PTS.spirit
 				events.append("туман вытянул дух у %s (%d)" % [s.id, s.spirit])
 				if s.spirit <= 0:
-					_finish(Role.HIDER, "искатель сгинул в тумане")
-					return
+					_break(s)
 			else:
 				events.append("%s в тумане за кругом" % s.id)
 		else:
@@ -937,6 +967,14 @@ func _end_turn() -> void:
 			events.append("туман сходится: круг %d" % zone_radius())
 			if turn == ZONE_START:
 				events.append("туман поднялся")
+		for sh in shifts:
+			if sh.turn == turn:
+				if sh.kind == "weather" and flags.weather and sh.value != weather:
+					weather = sh.value
+					events.append("погода сменилась: %s" % weather)
+				elif sh.kind == "night" and time_of_day != "night":
+					time_of_day = "night"
+					events.append("стемнело: фонарь светит ближе, следы хуже видно")
 		_rescue()
 		_respawn()
 		if weather == "гроза" and rng.randf() < 0.3:
@@ -1227,11 +1265,13 @@ func view_for(id: String) -> Dictionary:
 		me = me.duplicate(true), others = [], tracks = [], traps = [], snares = [], alarms = [], noises = [],
 		signals = [], decoys = [], crows = crows.filter(func(c): return c.turn == turn).map(func(c): return c.pos),
 		# обряд виден всем сквозь туман войны: камень и прогресс, но не кто его ведёт
-		voices = voices_for(id), tasks = tasks.filter(func(t): return t.done or t.holy or t.work > 0 or is_known(me.role, t.pos)).map(func(t): return {pos = t.pos, done = t.done, work = t.work, mine = t.by == id, holy = t.holy, sealed = maxi(0, t.sealed - turn + 1), burn = (HOLD - (turn - t.lit)) if t.done else 0,
+		voices = voices_for(id), tasks = tasks.filter(func(t): return t.done or t.holy or t.work > 0 or is_known(me.role, t.pos)).map(func(t): return {pos = t.pos, done = t.done, work = t.work, mine = t.by == id, holy = t.holy, sealed = maxi(0, t.sealed - turn + 1), burn = (HOLD - (turn + (0 if phase == Phase.ORDERS else 1) - t.lit)) if t.done else 0,
 			eta = eta(me, t.pos) if t.done and me.role == Role.SEEKER and not me.caught else 0}),
 		tasks_total = tasks.size(), doused = doused, score_s = score[Role.SEEKER], score_h = score[Role.HIDER], win_score = WIN_SCORE,
 		dug = dug.map(func(x): return x.pos) if me.role == Role.HIDER else [],
 		scent = _scent(me),
+		shift = shifts.filter(func(x): return x.turn > turn and x.turn - turn <= SHIFT_WARN and (x.kind == "night" and time_of_day != "night" or x.kind == "weather" and flags.weather and x.value != weather)).map(func(x): return {in_turns = x.turn - turn, text = ("стемнеет" if x.kind == "night" else "погода: " + x.value)}),
+		intents = intents.keys().filter(func(k): return me.role == Role.HIDER and k != id and players.has(k) and not players[k].caught and tasks.any(func(t): return t.pos == intents[k].pos and not t.done and not t.holy)).map(func(k): return {id = k, pos = intents[k].pos}),
 		barks = barks.filter(func(b): return b.turn >= turn - 1 and b.role != me.role).map(func(b): return b.pos),
 		flash = flash == turn, kennels = kennels.duplicate(),
 		tasks_done = tasks_done, tasks_to_win = TASKS_TO_WIN,
