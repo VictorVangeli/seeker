@@ -8,6 +8,7 @@ const Combat := preload("res://core/combat.gd")
 const Match := preload("res://core/match.gd")
 const Game := preload("res://game/game.gd")
 const Content := preload("res://core/content.gd")
+const Bots := preload("res://game/bots.gd")
 
 var _n := 0
 var _fails: Array[String] = []
@@ -25,7 +26,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -980,3 +981,20 @@ func t_dice() -> void:
 	q.submit("H2", {move = q.players.H2.pos, rescue = "break"})
 	q.submit("S", {move = q.players.S.pos})
 	ok(q.rolls.any(func(x): return x.act == "rescue"), "искатель рядом с клетью — выручка решается броском")
+
+
+## Зерно 189 стояло 160 ходов: между искателем и прятуном брод (3 шага при скорости 2), бот не брал рывок.
+func t_stuck() -> void:
+	var m := new_match()
+	m.players.S.pos = Vector2i(5, 5)
+	m.players.H.pos = Vector2i(7, 5)
+	m.grid.set_cell(Vector2i(6, 5), Grid.Cell.FORD)
+	for c in [Vector2i(5, 4), Vector2i(5, 6), Vector2i(6, 4), Vector2i(6, 6), Vector2i(4, 5)]:
+		m.grid.set_cell(c, Grid.Cell.WALL)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1
+	var o := Bots.seeker_order(m, "S", rng)
+	ok(o.move == Vector2i(6, 5) and o.get("sprint", false), "пешком к прятуну не подойти — бот берёт рывок через брод (%s)" % str(o))
+	m.players.S.stamina = 0
+	var o2 := Bots.seeker_order(m, "S", rng)
+	ok(o2.move == Vector2i(5, 5) and not o2.get("sprint", false), "…а без сил стоит и отдыхает (контроль)")

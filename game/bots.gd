@@ -251,6 +251,12 @@ static func seeker_order(m: Match, id: String, rng: RandomNumberGenerator, advis
 		for c in cells:
 			if Grid.dist(c, goal) < Grid.dist(to, goal):
 				to = c
+		# пешком не приблизиться (брод, бурелом стоят дороже шага) — рывок, если силы есть
+		if not sprint and Grid.dist(to, goal) >= Grid.dist(me.pos, goal) and me.stamina >= Match.SPRINT_COST and me.snared <= 0:
+			for c in m.grid.reach(me.pos, m.speed(me, true)):
+				if Grid.dist(c, goal) < Grid.dist(to, goal):
+					to = c
+					sprint = true
 	order.move = to
 	order.why = why if why != "" else "осмотреться"
 	if v.zone.radius < 20 and Vector2(to - v.zone.center).length() > v.zone.radius + 0.5:
