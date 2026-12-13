@@ -24,6 +24,8 @@ func _init() -> void:
 	for sd in n:
 		var m := _make(sd + 1, weather_only)
 		var lit_seen := {}
+		var cage_run := {}
+		var long_cage := false
 		var rng := RandomNumberGenerator.new()
 		rng.seed = sd + 1
 		while m.phase != Match.Phase.OVER:
@@ -31,6 +33,15 @@ func _init() -> void:
 				m.live.clear()
 				m._run_encounters()
 				continue
+			for q in m.players.values():
+				if q.caught and q.role == Match.Role.HIDER:
+					Bots.soul(m, q.id)
+					cage_run[q.id] = cage_run.get(q.id, 0) + 1
+					st.cage_max = maxi(st.get("cage_max", 0), cage_run[q.id])
+				else:
+					if cage_run.get(q.id, 0) >= 8:
+						long_cage = true
+					cage_run[q.id] = 0
 			for p in m.players.values():
 				var role: int = p.role
 				if not p.caught and not m.orders.has(p.id) and m.phase != Match.Phase.OVER:
@@ -65,6 +76,8 @@ func _init() -> void:
 						m.submit(p.id, {})
 		st.capped += 1 if m.turn >= Match.MAX_TURNS else 0
 		st.lens.append(m.turn)
+		st.long_cage = st.get("long_cage", 0) + (1 if long_cage or cage_run.values().any(func(x): return x >= 8) else 0)
+		st.fog_final = st.get("fog_final", 0) + (1 if m.win_reason.begins_with("пойманы все") and m.events.slice(-8).any(func(e): return e.begins_with("туман забрал")) else 0)
 		var rk: String = m.win_reason.split(",")[0].substr(0, 28)
 		st.reasons[rk] = st.reasons.get(rk, 0) + 1
 		if m.turn >= Match.MAX_TURNS:
@@ -108,6 +121,7 @@ func _init() -> void:
 	var pc := func(a, b) -> String: return "%d%%" % roundi(100.0 * a / maxf(1, b))
 	print("ПАРТИЙ %d%s" % [n, (" · условие " + weather_only) if weather_only else ""])
 	print("алтари за партию: %s" % ", ".join(st.get("alt", {}).keys().map(func(k): return "%s %.2f" % [k, st.alt[k] / float(n)])))
+	print("влияние: в клети 8+ ходов подряд — %s партий · финал «пойманы все» туманом — %s" % [pc.call(st.get("long_cage", 0), n), pc.call(st.get("fog_final", 0), n)])
 	print("победы: искатель %s · прятуны задачами %s · искатель стал жертвой %s" % [pc.call(st.seeker_wins, n), pc.call(st.task_wins, n), pc.call(st.victim_wins, n)])
 	print("встреч за партию %.2f · партий без встреч %s · нападений прятунов %.2f · потерь духа %.2f" % [float(st.encounters) / n, pc.call(st.zero_enc, n), float(st.by_hider) / n, float(st.spirit_lost) / n])
 	print("исходы встреч: пойман %s · вырвался %s · оглушён %s · сбежал %s" % [pc.call(st.caught, st.encounters), pc.call(st.torn, st.encounters), pc.call(st.stunned, st.encounters), pc.call(st.escaped, st.encounters)])

@@ -26,7 +26,7 @@ func _initialize() -> void:
 		combat = t_combat, determinism = t_determinism, roles = t_roles,
 		zone = t_zone, tasks = t_tasks, shop = t_shop, kits = t_kits, perks = t_perks,
 		voices = t_voices, souls = t_souls, betray = t_betray, daynight = t_daynight,
-		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, echo = t_echo, world = t_world, pair = t_pair, altar = t_altar, __fail__ = t_fail,
+		stamina = t_stamina, hiding = t_hiding, hunt = t_hunt, clash = t_clash, live = t_live, wind = t_wind, weather = t_weather, proximity = t_proximity, review = t_review, stones = t_stones, terrain = t_terrain, analysis = t_analysis, survival = t_survival, dice = t_dice, stuck = t_stuck, echo = t_echo, world = t_world, pair = t_pair, altar = t_altar, cage = t_cage, __fail__ = t_fail,
 	}
 	var want: Array = OS.get_cmdline_user_args()
 	if want.is_empty() or want[0] == "all":
@@ -281,6 +281,7 @@ func t_zone() -> void:
 		pass_turn(m)
 	ok(m.zone_radius() == m.zone_r0() + m.zone_grow() and m.events.has("туман сходится: круг %d" % (m.zone_r0() + m.zone_grow())) and m.in_zone(Vector2i(0, 0)) and m.in_zone(Vector2i(11, 11)), "туман сходится по плану (огонь раздвигает круг)")
 	m.turn = Match.ZONE_END - 6               # круг сжат до ~4: углы за ним
+	m.add_player("H9", Match.Role.HIDER, Vector2i(6, 6))     # не последний свободный — туман забирает
 	var far := Vector2i(0, 11)
 	m.players.H.pos = far
 	m.players.S.pos = Vector2i(6, 6)
@@ -902,8 +903,10 @@ func t_survival() -> void:
 	m.players.H.pos = Vector2i(10, 10)
 	m.grid.set_cell(Vector2i(10, 10), Grid.Cell.OPEN)
 	m.players.H.warmth = 1
-	m.weather = "дождь"                 # в сырость мёрзнут каждый ход
-	pass_turn(m)
+	m.weather = "дождь"                 # в сырость мёрзнут раз в 2 хода
+	for i in 2:
+		if m.players.H.warmth > 0:
+			pass_turn(m)
 	ok(m.players.H.warmth == 0 and m.events.any(func(e): return e.contains("дрожит")), "в поле тепло уходит; окоченевший дрожит — слышно")
 	ok(m.speed(m.players.H) == m.base_speed(m.players.H) - 1, "окоченевший медленнее")
 	ok(m._validate(m.players.H, {move = m.players.H.pos, sprint = true}) != "", "окоченевшему не до рывка")
@@ -1167,3 +1170,45 @@ func t_altar() -> void:
 	g.submit("H2", {move = Vector2i(10, 11)})
 	g.submit("S", {move = Vector2i(2, 0)})
 	ok(not g.relics.any(func(x): return x.pos == Vector2i(1, 0)), "искатель растоптал выроненную чашу по пути")
+	# одна деталь за ход: в одиночку — два хода, вдвоём — один
+	var j := new_match()
+	j.players.H.relic = 0
+	j.players.H.pos = Vector2i(8, 8)
+	j.players.H.bowl = 1
+	j.players.H.sign = 1
+	j.submit("H", {move = Vector2i(8, 8), ritual = true, mode = "loud"})
+	j.submit("S", {})
+	ok(j.tasks.size() == 1 and not Match.complete(j.tasks[0]) and j.players.H.sign == 1, "в одиночку — одна деталь за ход")
+	ok(j.view_for("S").tasks.size() == 1 and j.view_for("S").tasks[0].eta > 0, "громкую стройку искатель слышит и знает, где алтарь")
+	var two := new_match()
+	two.add_player("H2", Match.Role.HIDER, Vector2i(8, 8))
+	two.players.H.relic = 0
+	two.players.H.pos = Vector2i(8, 8)
+	two.players.H.bowl = 1
+	two.players.H2.sign = 1
+	two.submit("H", {move = Vector2i(8, 8), ritual = true, mode = "loud"})
+	two.submit("H2", {move = Vector2i(8, 8), ritual = true, mode = "loud"})
+	two.submit("S", {})
+	ok(two.tasks.size() == 1 and Match.complete(two.tasks[0]) and two.score[Match.Role.HIDER] == Match.PTS.build, "вдвоём алтарь собран за ход: +%d" % Match.PTS.build)
+
+
+func t_cage() -> void:
+	# последнего свободного туман не забирает
+	var m := new_match()
+	m.add_player("H2", Match.Role.HIDER, Vector2i(10, 11))
+	m.players.H2.caught = true
+	m.players.H.fog = 1
+	m.zone_center = Vector2i(0, 0)
+	m.turn = Match.ZONE_END
+	ok(m.zone_active() and not m.in_zone(m.players.H.pos), "прятун за кругом тумана")
+	m.submit("H", {})
+	m.submit("S", {})
+	ok(not m.players.H.caught and m.phase != Match.Phase.OVER and m.players.H.stamina == 0, "последнего прятуна туман не забирает — только выматывает")
+	# морок души: шум для искателя, не чаще раза в MIRAGE_EVERY
+	var k := new_match()
+	k.add_player("H2", Match.Role.HIDER, Vector2i(10, 11))
+	k.players.H2.caught = true
+	var n0: int = k.noises.size()
+	k.soul_signal("H2", Vector2i(3, 3))
+	k.soul_signal("H2", Vector2i(5, 5))
+	ok(k.noises.size() == n0 + 1 and k.noises[-1].pos == Vector2i(3, 3), "морок — один ложный шум за %d хода" % Match.MIRAGE_EVERY)

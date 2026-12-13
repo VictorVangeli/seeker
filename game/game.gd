@@ -130,12 +130,13 @@ const ACTS := {
 	"decoy": {name = "Приманка", key = "D", side = 1, text = "Бросить приманку: искатель увидит ложный свежий след и услышит шорох."},
 	"attack": {name = "Напасть", key = "A", side = 1, text = "Хитрость: если искатель в силке или оглушён, подойти вплотную и напасть. Победа в драке отнимает у него 1 дух."},
 	"douse": {name = "Потушить", key = "E", side = 0, text = "Дойти до горящего алтаря и затоптать огонь: алтарь гаснет, и %d хода его нельзя зажечь."},
+	"ravage": {name = "Разорить", key = "E", side = 0, text = "Дойти до недособранного алтаря прятунов и разорить его наверняка: детали пропадают, вам +%d. Собранный алтарь уже не разорить — только тушить, когда загорится." % Match.PTS.scatter},
 	"search": {name = "Обыск", key = "F", side = 0, text = "Обыскать стог рядом с клеткой, куда идёте: спрятанный найден и застигнут врасплох; силок снят. Пустой обыск отмечается."},
 	"rescue": {name = "Выручить", key = "Y", side = 1, text = "Встать рядом с клетью у старта искателя и выпустить пойманного товарища. Искатель далеко — без броска; рядом — способ решает кубик."},
 	"trap": {name = "Капкан", key = "T", side = 0, text = "Поставить капкан рядом с клеткой, куда идёте: прошедший прятун поднимет тревогу на карте."},
 }
 const ACT_GAIN := {"dig": "свеча · чаша · оберег", "ritual": "собрать и зажечь", "give": "детали союзнику", "hide": "фонарь не видит", "snare": "искатель застрянет",
-	"decoy": "ложный след", "attack": "−1 дух искателю", "douse": "+%d", "search": "найти в стогу", "rescue": "+%d, товарищ свободен", "trap": "тревога на карте"}
+	"decoy": "ложный след", "attack": "−1 дух искателю", "douse": "+%d", "ravage": "+%d", "search": "найти в стогу", "rescue": "+%d, товарищ свободен", "trap": "тревога на карте"}
 var time_of_day := "dusk"
 var game_mode := "team"
 var soul_seen := 0
@@ -1235,6 +1236,9 @@ func _advance() -> void:
 		if pending.is_empty():
 			break
 		var id: String = pending[0]
+		for q in m.players.values():          # души ботов наводят морок
+			if q.caught and q.role == Match.Role.HIDER and not human.get(q.id, false):
+				Bots.soul(m, q.id)
 		if human.get(id, false) and m.turn >= stop_turn:
 			_reset_input()
 			_digest()
@@ -1480,6 +1484,10 @@ func _humanize(e: String) -> Dictionary:
 		return {text = e + ".", icon = "✕", col = COL.ochre if seeker else COL.rust}
 	if e.contains("вырвался"):
 		return {text = e + ".", icon = "!", col = COL.ochre if seeker else COL.rust}
+	if e.contains("навёл морок"):
+		return {} if seeker else {text = ("Ваш морок: искатель услышит шум там, куда вы указали." if mine else "Душа %s навела морок — искатель слышит ложный шум." % e.get_slice(" ", 0)), icon = "◎", col = COL.soul}
+	if e.contains("последний, туман выдаёт"):
+		return {text = "Последний прятун в тумане — он выдан и выдохся, ловите!" if seeker else "%s в тумане — последний: туман не заберёт, но выдаёт и выматывает." % e.get_slice(" ", 0), icon = "!", col = COL.rust}
 	if e.contains("передал") or e.contains("подобрал"):
 		return {} if seeker else {text = e + ".", icon = "◆", col = COL.paper}
 	if e.contains("искал тайник"):
@@ -1686,6 +1694,42 @@ func _choose(c: String) -> void:
 	_advance()
 
 
+const PART_WHERE := {candle = "в стогах", bowl = "у изб", sign = "под деревьями и в буреломе"}
+
+
+## Что сделает «Алтарь» (E) на этой клетке: заложить что-то, начать новый или зажечь.
+func _altar_verb(me: Dictionary, c: Vector2i) -> String:
+	var at: Array = m.tasks.filter(func(t): return t.pos == c)
+	if not at.is_empty() and Match.complete(at[0]):
+		return "зажечь алтарь свечой"
+	var put: Array = Match.ALTAR_PARTS.filter(func(k): return me[k] > 0 and (at.is_empty() or not at[0][k])).map(func(k): return Match.PART_ACC[k])
+	return ("заложить " if not at.is_empty() else "начать алтарь: заложить ") + " и ".join(put)
+
+
+## Следующий шаг прятуна одной фразой: что есть, чего не хватает, где искать.
+func _next_step(me: Dictionary, v: Dictionary) -> String:
+	var have: Array = ["bowl", "sign", "candle"].filter(func(k): return me[Match.FIELD[k]] > 0).map(func(k): return Match.PART_NAME[k])
+	var head := ("У вас " + " и ".join(have) + ". ") if not have.is_empty() else "В руках пусто. "
+	var ready: Array = v.tasks.filter(func(t): return not t.done and not t.holy and t.bowl and t.sign)
+	if me.relic > 0 and not ready.is_empty():
+		return head + "Собранный алтарь есть — встаньте на него и «Алтарь» (E): зажечь свечой."
+	var open_altar: Array = v.tasks.filter(func(t): return not t.done and not t.holy and not (t.bowl and t.sign))
+	if me.bowl + me.sign > 0:
+		var need: Array = open_altar.filter(func(t): return not t.bowl and me.bowl > 0 or not t.sign and me.sign > 0)
+		if not need.is_empty():
+			return head + "Ваш союзник начал алтарь — отнесите деталь туда и «Алтарь» (E)."
+		var missing: Array = Match.ALTAR_PARTS.filter(func(k): return me[k] <= 0)
+		if missing.is_empty():
+			return head + "Встаньте на святую землю (бледные мазки) и «Алтарь» (E): заложить обе."
+		return head + "Можно начать алтарь на святой земле (E) — или сперва найти %s %s (G)." % [Match.PART_ACC[missing[0]], PART_WHERE[missing[0]]]
+	if not ready.is_empty():
+		return head + "Алтарь собран — нужна свеча: ищите %s (G)." % PART_WHERE.candle
+	if not open_altar.is_empty():
+		var lack: Array = Match.ALTAR_PARTS.filter(func(k): return not open_altar[0][k])
+		return head + "Алтарю союзника не хватает: %s — ищите %s (G)." % [Match.PART_NAME[lack[0]], PART_WHERE[lack[0]]]
+	return head + "Ищите чашу %s или оберег %s (G)." % [PART_WHERE.bowl, PART_WHERE.sign]
+
+
 ## Вступление: три строки вместо правил. Остальное объясняется по ходу, когда механика впервые встретится.
 func _intro_text() -> String:
 	var me: Dictionary = m.players[viewer]
@@ -1696,7 +1740,7 @@ func _intro_text() -> String:
 	if seeker:
 		t += "[color=#f3d26a]+%d[/color] поймать прятуна — подойти вплотную.\n[color=#f3d26a]+%d[/color] потушить огонь на алтаре — огни видны всем.\n[color=#f3d26a]+%d[/color] разорить недособранный алтарь (E) — тревога «обряд» выдаёт, где прятуны его закладывают; выроненные детали топчете по пути.\n\n" % [Match.PTS.catch, Match.PTS.douse, Match.PTS.scatter]
 	else:
-		t += "[color=#f3d26a]1.[/color] Найти свечу в тайнике (стог, бурелом, крона).\n[color=#f3d26a]2.[/color] Зажечь алтарь ◇ — догорит, [color=#f3d26a]+%d[/color].\n[color=#f3d26a]3.[/color] Не попасться искателю.\n\n" % Match.PTS.holy
+		t += "[color=#f3d26a]1.[/color] Собрать алтарь: [color=#d8955a]чаша[/color] у изб + [color=#a8c98a]оберег[/color] под деревьями — на святой земле, «Алтарь» (E): [color=#f3d26a]+%d[/color].\n[color=#f3d26a]2.[/color] Зажечь его [color=#f3d26a]свечой[/color] из стога — догорит, [color=#f3d26a]+%d[/color].\n[color=#f3d26a]3.[/color] Не попасться искателю: он разоряет недособранные алтари.\n\n[color=#e8c878]Сейчас: %s[/color]\n\n" % [Match.PTS.build, Match.PTS.holy, _next_step(me, m.view_for(viewer))]
 	t += "[b]Как ходить:[/b] кликните клетку, проверьте строку приказа внизу, Enter. Все ходят одновременно и тайно.\n\n"
 	t += "[color=#9a9078]Слева — шаги к победе. Новое (туман, силки, клеть) объясним, когда встретится. Все правила — H.[/color]"
 	return t
@@ -1723,7 +1767,7 @@ func _rules_text() -> String:
 		t += "[b]Прятаться:[/b] в стогу «Спрятаться» (Z) — невидимы даже в свете фонаря, но искатель может обыскать стог. В деревьях следов нет.\n\n"
 		t += "[b]Страх[/b] — ваш круг близости: чем ближе искатель, тем теснее и краснее. «Дым» значит, что вы с подветренной стороны и он вас не учует.\n\n"
 		t += "[b]Охота хитростью:[/b] силок (N) на соседнюю клетку — искатель его не видит. Попавший в силок или оглушённый уязвим: «Напасть» (A); победа в драке отнимает у него дух. Дух 0 — искатель сломлен: 3 хода у клети, вам +2.\n\n"
-		t += "[b]Встреча:[/b] тайно выберите — бежать, драться или приманка. Бег стоит %d выносливости.\n\n[b]Клеть и возвращение:[/b] пойманный сидит в клети у старта искателя. Товарищ рядом с клетью — «Выручить» (Y). Сами из клети не выйти; пойманы все — победа искателя. Первая поимка — не клеть: вы вырываетесь, роняя одну деталь, и ранены; поймали раненого — в клеть." % Match.FLEE_COST
+		t += "[b]Встреча:[/b] тайно выберите — бежать, драться или приманка. Бег стоит %d выносливости.\n\n[b]Клеть и возвращение:[/b] пойманный сидит в клети у старта искателя. Товарищ рядом с клетью — «Выручить» (Y). Сами из клети не выйти, но душа влияет: кликом подаёт знак своим, а раз в %d хода наводит морок — ложный шум, который слышит искатель. Пойманы все — победа искателя; последнего свободного туман не забирает, только выдаёт. Первая поимка — не клеть: вы вырываетесь, роняя одну деталь, и ранены; поймали раненого — в клеть." % [Match.FLEE_COST, Match.MIRAGE_EVERY]
 	return t
 
 
@@ -1789,12 +1833,14 @@ func _auto_action(c: Vector2i) -> String:
 	if me.role == Match.Role.SEEKER:
 		if v.tasks.any(func(t): return t.pos == c and t.done):
 			return "douse"
+		if v.tasks.any(func(t): return t.pos == c and not t.done and not t.holy and not (t.bowl and t.sign)):
+			return "ravage"
 		return "move"
 	if c == me.pos and m.submit_check(viewer, {move = c, ritual = true}) == "":
 		return "ritual"
 	if not v.caged.is_empty() and Grid.dist(c, v.cage) <= 1:
 		return "rescue"
-	if m.loot_kind_at(c) != "" and not v.dug.has(c) and Match.carried(me) < Match.CARRY:
+	if m.loot_kind_at(c) != "" and me[Match.FIELD[m.loot_kind_at(c)]] <= 0 and not v.dug.has(c) and Match.carried(me) < Match.CARRY:
 		return "dig"
 	if cell == Grid.Cell.HIDE and v.band != "далеко":
 		return "hide"
@@ -1838,6 +1884,9 @@ func _act_reason(k: String, v: Dictionary) -> String:
 		"douse":
 			if not v.tasks.any(func(t): return t.done and not t.holy and _reachable().has(t.pos)):
 				return "нет горящего алтаря в пределах шага"
+		"ravage":
+			if not v.tasks.any(func(t): return not t.done and not t.holy and not (t.bowl and t.sign) and _reachable().has(t.pos)):
+				return "нет недособранного алтаря в пределах шага"
 		"rescue":
 			if v.caged.is_empty():
 				return "в клети никого"
@@ -1951,6 +2000,7 @@ func _objective(v: Dictionary) -> Dictionary:
 	var out := {lines = [], cell = Vector2i(-1, -1), label = ""}
 	if me.caught:
 		out.lines.append(["Вы в клети. Выйти можно, только если товарищ выручит (встанет рядом).", "now"])
+		out.lines.append(["Кликните клетку: знак союзникам, а раз в %d хода — морок, ложный шум для искателя. Уведите его от алтарей и от клети." % Match.MIRAGE_EVERY, "now"])
 		return out
 	var near := func(cells: Array) -> Vector2i:
 		var best := Vector2i(-1, -1)
@@ -1971,6 +2021,13 @@ func _objective(v: Dictionary) -> Dictionary:
 			out.label = "огонь · %d хода" % f.burn
 		else:
 			out.lines.append(["Потушить огонь (+%d) — огни видны всем" % Match.PTS.douse, "next"])
+		var raw: Array = v.tasks.filter(func(t): return not t.done and not t.holy and not (t.bowl and t.sign))
+		if not raw.is_empty():
+			raw.sort_custom(func(a, b): return a.eta < b.eta)
+			out.lines.append(["Прятуны собирают алтарь — дойдите (~%d хода) и «Разорить» (E): +%d, пока не собран" % [raw[0].eta, Match.PTS.scatter], "now" if fires.is_empty() else "next"])
+			if out.cell.x < 0:
+				out.cell = raw[0].pos
+				out.label = "алтарь · разорить"
 		out.lines.append(["Поймать прятуна (+%d): подойдите вплотную" % Match.PTS.catch, "now" if not seen.is_empty() and fires.is_empty() else "next"])
 		if out.cell.x < 0 and not seen.is_empty():
 			out.cell = seen[0].pos
@@ -1991,10 +2048,9 @@ func _objective(v: Dictionary) -> Dictionary:
 		var ready: Array = altars.filter(func(t): return t.bowl and t.sign and t.sealed == 0).map(func(t): return t.pos)
 		var parts: bool = me.bowl + me.sign > 0
 		var built: bool = not ready.is_empty()
-		out.lines.append(["Найти чашу (у изб) и оберег (деревья, бурелом) — «Искать» (G)", "done" if parts or built else "now"])
-		out.lines.append(["Заложить алтарь на святой земле ✦ — «Алтарь» (E)", "done" if built else ("now" if parts else "next")])
-		out.lines.append(["Найти свечу в стогу", "done" if has_candle else ("now" if built else "next")])
-		out.lines.append(["Зажечь собранный алтарь свечой (E): +%d, если догорит" % Match.PTS.holy, "now" if has_candle and built else "next"])
+		out.lines.append([_next_step(me, v), "now"])
+		out.lines.append(["Алтарь собран (+%d)" % Match.PTS.build, "done" if built else "next"])
+		out.lines.append(["Зажечь его свечой (E): +%d, если догорит" % Match.PTS.holy, "now" if has_candle and built else "next"])
 		if not fires.is_empty():
 			var f: Dictionary = fires[0]
 			out.lines.append(["Огонь горит: ещё %d хода — уводите искателя" % f.burn, "now"])
@@ -2094,6 +2150,10 @@ func _select(k: String) -> void:
 		order_extra.mode = order_extra.get("mode", "sneak")
 	if k == "search":
 		order_extra.mode = order_extra.get("mode", "careful")
+	if k == "ravage":
+		var raw: Array = v.tasks.filter(func(t): return not t.done and not t.holy and not (t.bowl and t.sign) and _reachable().has(t.pos))
+		raw.sort_custom(func(a, b): return Grid.dist(a.pos, target) < Grid.dist(b.pos, target))
+		target = raw[0].pos
 	if k == "douse":
 		var lit: Array = v.tasks.filter(func(t): return t.done and not t.holy and _reachable().has(t.pos))
 		lit.sort_custom(func(a, b): return Grid.dist(a.pos, target) < Grid.dist(b.pos, target))
@@ -2346,7 +2406,7 @@ func _update_ui() -> void:
 			cnt = " ×%d" % me.items[k]
 		var gain: String = ACT_GAIN.get(k, "")
 		if "%d" in gain:
-			gain = gain % {"ritual": Match.PTS.holy, "douse": Match.PTS.douse, "rescue": Match.PTS.rescue}[k]
+			gain = gain % {"ritual": Match.PTS.holy, "douse": Match.PTS.douse, "rescue": Match.PTS.rescue, "ravage": Match.PTS.scatter}[k]
 		# компактно: у кнопки иконка и клавиша; название и что даст — только у выбранного; полное — в подсказке
 		(b.get_meta("gain") as Label).text = ""     # что даст — в подсказке и строке приказа
 		b.custom_minimum_size.x = 0
@@ -2525,7 +2585,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_N:
 				_select("snare")
 			KEY_E:
-				_select("douse" if me.role == Match.Role.SEEKER else "ritual")
+				_select(("ravage" if _act_reason("douse", v) != "" else "douse") if me.role == Match.Role.SEEKER else "ritual")
 			KEY_Z:
 				_select("hide")
 			KEY_G:
@@ -2638,7 +2698,7 @@ func _place_tip(at: Vector2) -> void:
 const CELL_NAME := {Grid.Cell.OPEN: "Трава", Grid.Cell.COVER: "Крона", Grid.Cell.RISKY: "Бурелом", Grid.Cell.WALL: "Изба / болото",
 	Grid.Cell.FORD: "Брод", Grid.Cell.HIDE: "Стог"}
 const CLICK_DOES := {"move": "идти сюда", "dig": "дойти и обшарить тайник", "hide": "дойти и спрятаться в стогу",
-	"ritual": "заложить деталь или зажечь алтарь", "douse": "дойти и потушить огонь", "rescue": "дойти к клети и выручить товарища"}
+	"ritual": "заложить деталь или зажечь алтарь", "douse": "дойти и потушить огонь", "ravage": "дойти и разорить алтарь", "rescue": "дойти к клети и выручить товарища"}
 
 
 ## Подсказка клетки: что это, что сделает клик, что здесь можно — только из view_for().
@@ -2757,7 +2817,7 @@ func _cycle_betray(me: Dictionary) -> void:
 
 
 func verb_needs_stay(a: String) -> bool:
-	return a in ["dig", "ritual", "hide", "douse", "search", "rescue"]
+	return a in ["dig", "ritual", "hide", "douse", "ravage", "search", "rescue"]
 
 
 ## Приказ одной фразой: «Пройти 2 клетки и потушить огонь».
@@ -2766,7 +2826,7 @@ func _order_sentence(v: Dictionary, my_turn: bool) -> String:
 	if m.phase == Match.Phase.OVER:
 		return "Партия окончена"
 	if me.caught:
-		return "Вы — душа: кликните клетку, чтобы подать знак"
+		return "Вы — душа: кликните клетку — знак своим%s" % (" и морок искателю" if m.turn - m.players[viewer].get("mirage", -Match.MIRAGE_EVERY) >= Match.MIRAGE_EVERY else " (морок — через %d)" % (Match.MIRAGE_EVERY - m.turn + m.players[viewer].mirage))
 	if m.phase == Match.Phase.ENCOUNTER:
 		return "Встреча — выберите действие в окне"
 	if not my_turn:
@@ -2777,7 +2837,7 @@ func _order_sentence(v: Dictionary, my_turn: bool) -> String:
 		parts.append("пройти %d %s%s" % [n, ["клетку", "клетки", "клеток"][0 if n % 10 == 1 and n % 100 != 11 else (1 if n % 10 in [2, 3, 4] and not n % 100 in [12, 13, 14] else 2)], " рывком" if order_extra.get("sprint", false) else ""])
 	elif verb_needs_stay(action):
 		parts.append("остаться")
-	var verb := {dig = "искать в тайнике", ritual = "у алтаря", give = "передать детали", hide = "спрятаться", attack = "напасть", douse = "потушить огонь", search = "обыскать стог", trap = "поставить капкан", snare = "поставить силок", decoy = "бросить приманку", rescue = "выручить товарища"}
+	var verb := {dig = ("искать " + Match.PART_ACC.get(m.loot_kind_at(target), "в тайнике")), ritual = _altar_verb(me, target) if action == "ritual" else "", ravage = "разорить алтарь", give = "передать детали", hide = "спрятаться", attack = "напасть", douse = "потушить огонь", search = "обыскать стог", trap = "поставить капкан", snare = "поставить силок", decoy = "бросить приманку", rescue = "выручить товарища"}
 	if verb.has(action):
 		var vtxt: String = verb[action]
 		if action in ["search", "rescue", "douse"]:
@@ -2828,6 +2888,8 @@ func _confirm() -> void:
 		o[action] = true
 	elif action == "give":
 		o.give = _give_to(m.view_for(viewer))
+	elif action == "ravage":
+		o.douse = true
 	elif action == "rescue":
 		o.rescue = order_extra.get("mode", "sneak")
 	elif action in ["snare", "decoy", "search", "trap"] and not order_extra.has(action):

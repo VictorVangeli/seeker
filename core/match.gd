@@ -20,10 +20,11 @@ const ENDGAME := 38        # с этого хода туман дожимает 
 const ENDGAME_STEP := 3
 const ZONE_GROW := 3       # каждый горящий и освящённый алтарь расширяет круг на 1 и тянет его к себе — не больше чем на столько
 const WIN_SCORE := 15      # гонка очков: первый набравший побеждает; 15 — три освящения сами решают партию
-const PTS := {catch = 3, douse = 4, holy = 6, spirit = 1, fog = 1, rescue = 1, broken = 2, scatter = 2, tear = 0, build = 2}
+const PTS := {catch = 3, douse = 4, holy = 6, spirit = 1, fog = 1, rescue = 1, broken = 2, scatter = 2, tear = 0, build = 3}
 ## Алтарь собирают: чаша (у изб — вскрыть или выломать) и оберег (на деревьях и в буреломе — снять или сорвать)
 ## закладывают на святой земле, потом зажигают свечой (стога). В руках — не больше CARRY деталей; союзнику рядом можно передать.
 const CARRY := 3
+const MIRAGE_EVERY := 4     # душа в клети раз в столько ходов наводит морок — ложный шум для искателя
 const ALTAR_APART := 6      # алтари не ближе 6 клеток друг к другу
 const ALTAR_PARTS := ["bowl", "sign"]
 const PART_NAME := {candle = "свеча", bowl = "чаша", sign = "оберег"}
@@ -41,7 +42,7 @@ const ROUND_LEN := 3
 const ZONE_START := 6
 const ZONE_END := 34
 const ZONE_MIN := 2
-const WARMTH := 8          # тепло прятуна: в чистом поле −1 за ход в дождь, грозу, туман (в сухую — раз в 3 хода), в стогу +1, у огня +2
+const WARMTH := 8          # тепло прятуна: в чистом поле −1 раз в 2 хода в дождь, грозу, туман (в сухую — раз в 3 хода), в стогу +1, у огня +2
 const COLD_EVERY := 3      # в сухую погоду поле студит раз в столько ходов
 const FIRE_WARM := 2       # огонь греет в этом радиусе — и виден всем: тепло стоит риска
 const WOUND := 3           # ушёл от искателя — ранен столько ходов: кровь оставляет след везде, даже в стогу
@@ -269,7 +270,8 @@ func _place(h: Dictionary, t: Dictionary, o: Dictionary) -> void:
 		return
 	var rmode: String = o.get("mode", "calm") if o.get("mode", "") in ["calm", "loud"] else "calm"
 	var rt := _roll(h, "ritual", rmode, h.pos)
-	if rmode == "loud" or rt in ["partial", "fumble"]:
+	var heard: bool = rmode == "loud" or rt in ["partial", "fumble"]
+	if heard:
 		alarms.append({pos = h.pos, turn = turn + 1, owner = "*", kind = "altar"})
 	if rt in ["fail", "fumble"]:
 		events.append("%s: деталь не встала" % h.id)
@@ -278,12 +280,17 @@ func _place(h: Dictionary, t: Dictionary, o: Dictionary) -> void:
 		t = _altar(h.pos)
 		tasks.append(t)
 		known.get_or_add(Role.HIDER, {})[h.pos] = true
+	if heard:                                      # услышал стройку — знает, где алтарь: можно успеть разорить
+		known.get_or_add(Role.SEEKER, {})[h.pos] = true
 	var put: Array = []
 	for k in ALTAR_PARTS:
-		if not t[k] and h[k] > 0:
+		if put.is_empty() and not t[k] and h[k] > 0:        # одна деталь за ход: в одиночку — два хода, вдвоём — один
 			t[k] = true
 			h[k] -= 1
 			put.append(PART_ACC[k])
+	if put.is_empty():
+		events.append("%s: эту деталь уже заложили" % h.id)
+		return
 	h.points += 1
 	if complete(t):
 		score[Role.HIDER] += PTS.build
@@ -653,6 +660,10 @@ func soul_signal(id: String, cell: Vector2i) -> String:
 		return "вне поля"
 	signals = signals.filter(func(s): return s.owner != id)
 	signals.append({pos = cell, turn = turn, owner = id})
+	if turn - p.get("mirage", -MIRAGE_EVERY) >= MIRAGE_EVERY:     # морок: из клети душа шумит там, где укажет, — искатель слышит
+		p.mirage = turn
+		noises.append({pos = cell, turn = turn + 1})
+		events.append("%s навёл морок" % id)
 	return ""
 
 
@@ -1172,7 +1183,11 @@ func _end_turn() -> void:
 			h.hidden = false
 			h.stamina = maxi(0, h.stamina - 2)
 			alarms.append({pos = h.pos, turn = turn + 1, owner = "*", kind = "zone"})
-			if h.fog >= 2:                           # второй ход подряд за кругом — туман забирает в клеть
+			var last: bool = _active(Role.HIDER).filter(func(q): return not q.caught).size() <= 1
+			if h.fog >= 2 and last:                  # последнего туман не забирает: финал решает искатель, а не погода
+				h.stamina = 0
+				events.append("%s в тумане — последний, туман выдаёт его" % h.id)
+			elif h.fog >= 2:                           # второй ход подряд за кругом — туман забирает в клеть
 				h.caught = true
 				h.caught_turn = turn
 				_drop(h)
@@ -1325,7 +1340,7 @@ func _warmth(h: Dictionary) -> void:
 	elif h.hidden:
 		h.warmth = mini(WARMTH, h.warmth + 1)
 	elif cell != Grid.Cell.COVER and cell != Grid.Cell.RISKY:
-		h.warmth = maxi(0, h.warmth - (1 if wet or turn % COLD_EVERY == 0 else 0))     # в сухую погоду мёрзнет реже
+		h.warmth = maxi(0, h.warmth - (1 if turn % (2 if wet else COLD_EVERY) == 0 else 0))     # в сырость — раз в 2 хода, в сухую — раз в 3
 	if h.warmth <= 0:
 		noises.append({pos = h.pos, turn = turn + 1})
 		events.append("%s дрожит от холода" % h.id)
@@ -1564,7 +1579,7 @@ func _build_view(id: String) -> Dictionary:
 		signals = [], decoys = [], crows = crows.filter(func(c): return c.turn == turn).map(func(c): return c.pos),
 		# обряд виден всем сквозь туман войны: алтарь и прогресс, но не кто его ведёт
 		voices = voices_for(id), tasks = tasks.filter(func(t): return t.done or t.holy or t.work > 0 or is_known(me.role, t.pos)).map(func(t): return {pos = t.pos, done = t.done, work = t.work, mine = t.by == id, holy = t.holy, bowl = t.get("bowl", true), sign = t.get("sign", true), sealed = maxi(0, t.sealed - turn + 1), burn = (HOLD - (turn + (0 if phase == Phase.ORDERS else 1) - t.lit)) if t.done else 0,
-			eta = eta(me, t.pos) if t.done and me.role == Role.SEEKER and not me.caught else 0}),
+			eta = eta(me, t.pos) if (t.done or not complete(t)) and me.role == Role.SEEKER and not me.caught else 0}),
 		tasks_total = tasks.size(), doused = doused, score_s = score[Role.SEEKER], score_h = score[Role.HIDER], win_score = WIN_SCORE,
 		dug = dug.map(func(x): return x.pos) if me.role == Role.HIDER else [],
 		scent = _scent(me),

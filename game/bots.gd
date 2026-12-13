@@ -64,12 +64,14 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator, advise
 	var danger: bool = not threats.is_empty() and Grid.dist(threats[0], me.pos) <= 3
 	var cold: bool = me.warmth <= (0 if goal.act == "light" else 2)     # к алтарю со свечой — огонь и согреет
 	var fires: Array = v.tasks.filter(func(t): return t.done).map(func(t): return t.pos)
-	var caged: bool = not v.caged.is_empty() and Grid.dist(me.pos, v.cage) <= 8 and seekers.all(func(o): return Grid.dist(o.pos, v.cage) > 3)
+	var caged: bool = not v.caged.is_empty() and goal.act != "light" and seekers.all(func(o): return Grid.dist(o.pos, v.cage) > 4)     # товарищ в клети — выручка важнее поиска
 	var sprint: bool = danger and me.warmth > 0 and me.stamina >= Match.SPRINT_COST + Match.FLEE_COST
 	var aim0: Vector2i = me.pos
 	for t in open_tasks:
 		if aim0 == me.pos or Grid.dist(t, me.pos) < Grid.dist(aim0, me.pos):
 			aim0 = t
+	if caged:
+		aim0 = v.cage
 	var best: Vector2i = me.pos
 	var best_score := -INF
 	for c in m.grid.reach(me.pos, m.speed(me, sprint)):
@@ -78,7 +80,7 @@ static func hider_order(m: Match, id: String, rng: RandomNumberGenerator, advise
 		for t in threats:
 			score += minf(Grid.dist(c, t), 6) * 1.6
 		if not danger:
-			if not open_tasks.is_empty():          # к ближайшей цели — шаг вперёд весит больше шума, даже издалека
+			if not open_tasks.is_empty() or caged:          # к ближайшей цели — шаг вперёд весит больше шума, даже издалека
 				score += 1.2 * (Grid.dist(me.pos, aim0) - Grid.dist(c, aim0))
 			for t in open_tasks:
 				score += 6.0 / (1 + Grid.dist(c, t))
@@ -166,7 +168,9 @@ static func _hider_goal(m: Match, me: Dictionary, v: Dictionary, threats: Array)
 		if not need.is_empty():
 			return {cells = need, act = "build", why = "заложить деталь в алтарь (E)"}
 		var sites: Array = []
-		var both: bool = me.bowl > 0 and me.sign > 0
+		var lack: String = "sign" if me.sign <= 0 else "bowl"
+		var mate_has: bool = m.players.values().any(func(q): return q.role == Match.Role.HIDER and q.id != me.id and not q.caught and q[lack] > 0 and Grid.dist(q.pos, me.pos) <= 10)
+		var both: bool = me.bowl > 0 and me.sign > 0 or mate_has and not altars.any(func(t): return not (t.bowl and t.sign))     # вдвоём: начать с одной деталью — вторую несёт союзник рядом
 		for y in range(me.pos.y - 7, me.pos.y + 8) if both else []:     # новый алтарь — когда в руках обе детали: заложить разом
 			for x in range(me.pos.x - 7, me.pos.x + 8):
 				var c := Vector2i(x, y)
@@ -178,7 +182,7 @@ static func _hider_goal(m: Match, me: Dictionary, v: Dictionary, threats: Array)
 	if Match.carried(me) >= Match.CARRY:
 		return {cells = [], act = "", why = "руки заняты — к алтарю"}
 	var want: Array = ["candle", "bowl", "sign"].filter(func(k): return me[Match.FIELD[k]] <= 0)
-	if me.relic <= 0 and not altars.any(func(t): return t.bowl and t.sign) and me.bowl + me.sign == 0 and want.size() > 1:
+	if me.relic <= 0 and not altars.any(func(t): return t.bowl and t.sign) and want.size() > 1:
 		want.erase("candle")                  # сначала детали: без алтаря свеча — лишний груз
 	var cells: Array = v.loose.filter(func(x): return x.kind in want).map(func(x): return x.pos)
 	if cells.is_empty():
@@ -204,6 +208,22 @@ static func _dig_mode(m: Match, c: Vector2i, v: Dictionary) -> String:
 	var act: String = Match.LOOT_ACT.get(m.loot_kind_at(c), "dig")
 	var modes: Array = Match.MODES[act]
 	return modes[0].id      # тихо, с риском: шум и тревога приводят искателя
+
+
+## Душа в клети: морок в стороне от своих — увести искателя от живых прятунов и алтарей.
+static func soul(m: Match, id: String) -> void:
+	if m.turn - m.players[id].get("mirage", -Match.MIRAGE_EVERY) < Match.MIRAGE_EVERY:
+		return
+	var s: Array = m.players.values().filter(func(q): return q.role == Match.Role.SEEKER and not q.caught)
+	var free: Array = m.players.values().filter(func(q): return q.role == Match.Role.HIDER and not q.caught)
+	if s.is_empty() or free.is_empty():
+		return
+	var near: Dictionary = free[0]
+	for q in free:
+		if Grid.dist(q.pos, s[0].pos) < Grid.dist(near.pos, s[0].pos):
+			near = q
+	var away: Vector2i = s[0].pos - Match.direction(s[0].pos, near.pos) * 5
+	m.soul_signal(id, Vector2i(clampi(away.x, 0, m.grid.w - 1), clampi(away.y, 0, m.grid.h - 1)))
 
 
 ## Несколько ближайших проходимых неразведанных командой клеток.
